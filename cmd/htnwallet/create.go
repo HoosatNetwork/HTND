@@ -14,6 +14,10 @@ import (
 )
 
 func create(conf *createConfig) error {
+	if conf.RawMnemonic && conf.NormalizeMnemonic {
+		return errors.New("--raw-mnemonic and --normalize-mnemonic are mutually exclusive")
+	}
+
 	var encryptedMnemonics []*keys.EncryptedMnemonic
 	var signerExtendedPublicKeys []string
 	var mldsa44KeyPools map[string]*keys.MLDSA44KeyPool
@@ -22,7 +26,7 @@ func create(conf *createConfig) error {
 	if !conf.Import {
 		encryptedMnemonics, signerExtendedPublicKeys, mldsa44KeyPools, err = keys.CreateMnemonics(conf.NetParams(), conf.NumPrivateKeys, conf.Password, isMultisig)
 	} else {
-		encryptedMnemonics, signerExtendedPublicKeys, mldsa44KeyPools, err = keys.ImportMnemonics(conf.NetParams(), conf.NumPrivateKeys, conf.Password, isMultisig)
+		encryptedMnemonics, signerExtendedPublicKeys, mldsa44KeyPools, err = keys.ImportMnemonics(conf.NetParams(), conf.NumPrivateKeys, conf.Password, isMultisig, conf.RawMnemonic, conf.NormalizeMnemonic)
 	}
 	if err != nil {
 		return err
