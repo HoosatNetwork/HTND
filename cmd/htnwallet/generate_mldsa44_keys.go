@@ -197,14 +197,12 @@ func exportMLDSA44Keys(conf *exportMLDSA44KeysConfig) error {
 
 // importMLDSA44Keys adds another cosigner's exported ML-DSA-44 keys to the multisig wallet.
 func importMLDSA44Keys(conf *importMLDSA44KeysConfig) error {
-	keysFile, err := keys.ReadKeysFile(conf.NetParams(), conf.KeysFile)
-	if err != nil {
-		return err
-	}
-	err = keysFile.TryLock()
+	// Lock before reading, so a concurrent generation's save is not overwritten with an older snapshot.
+	keysFile, unlock, err := keys.ReadLockedKeysFile(conf.NetParams(), conf.KeysFile)
 	if err != nil {
 		return errors.Wrap(err, "stop the wallet daemon before importing ML-DSA-44 keys")
 	}
+	defer unlock()
 	count, err := keysFile.ImportMLDSA44Cosigners(conf.NetParams(), conf.InputFile)
 	if err != nil {
 		return err

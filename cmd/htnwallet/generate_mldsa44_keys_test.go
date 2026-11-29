@@ -368,6 +368,30 @@ func TestGenerateMLDSA44ReadsUnderLock(t *testing.T) {
 	}
 }
 
+func TestImportMLDSA44KeysReadsUnderLock(t *testing.T) {
+	file, _ := generationTestWallet(t)
+	lock := flock.New(file.Path() + ".lock")
+	if ok, err := lock.TryLock(); err != nil || !ok {
+		t.Fatalf("acquiring a lock for another writer: %t, %v", ok, err)
+	}
+	defer lock.Close()
+	if err := os.WriteFile(file.Path(), []byte("unreadable"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldArgs := os.Args
+	os.Args = []string{oldArgs[0], importMLDSA44KeysSubCmd, "--keys-file", file.Path(), "--input", filepath.Join(t.TempDir(), "peer.json")}
+	defer func() { os.Args = oldArgs }()
+	command, conf := parseCommandLine()
+	if command != importMLDSA44KeysSubCmd {
+		t.Fatalf("parsed command %q", command)
+	}
+	// An unlocked read would decode the other writer's snapshot and fail before reporting contention.
+	err := importMLDSA44Keys(conf.(*importMLDSA44KeysConfig))
+	if err == nil || !strings.Contains(err.Error(), "locked") || !strings.Contains(err.Error(), "stop the wallet daemon") {
+		t.Fatalf("want lock contention before reading, got %v", err)
+	}
+}
+
 func TestGenerateMLDSA44MultisigKeepsPeerRangeUntilExchange(t *testing.T) {
 	params := &dagconfig.MainnetParams
 	localMnemonics, localKeys, localPools, err := keys.CreateMnemonics(params, 1, "password", true)
