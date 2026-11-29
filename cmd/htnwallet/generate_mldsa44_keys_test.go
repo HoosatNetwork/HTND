@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -260,6 +261,69 @@ func TestGenerateMLDSA44ImplicitFileGrowthNeedsExplicitCount(t *testing.T) {
 	err := runGenerateMLDSA44CLI(t, file.Path(), "--password", "wrong")
 	if err == nil || !strings.Contains(err.Error(), "derive 2 hashes") || !strings.Contains(err.Error(), "--count 502") {
 		t.Fatalf("large resulting file must require an explicit count even for a short extension, got %v", err)
+	}
+}
+
+func TestGenerateMLDSA44SingleSigGrowthRepairsStoredHashes(t *testing.T) {
+	file, mnemonic := generationTestWallet(t)
+	want, err := libhtnwallet.MLDSA44PublicKeyHashes(mnemonic, libhtnwallet.ExternalKeychain, 4, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A well-formed hash the mnemonic does not produce, as a hand edit or a storage error can leave.
+	file.MLDSA44.ExternalPublicKeyHashes[4] = bytes.Repeat([]byte{0x42}, 32)
+	if err := file.SetLastUsedExternalIndex(1); err != nil { // saves; the default count is now 502
+		t.Fatal(err)
+	}
+
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	original := os.Stdout
+	os.Stdout = writer
+	err = runGenerateMLDSA44CLI(t, file.Path())
+	os.Stdout = original
+	writer.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(output), "Replaced 1 stored ML-DSA-44 key hashes") {
+		t.Errorf("default growth did not report the repair:\n%s", output)
+	}
+	read, err := keys.ReadKeysFile(&dagconfig.MainnetParams, file.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := read.MLDSA44.PublicKeyHash(libhtnwallet.ExternalKeychain, 4); !bytes.Equal(got, want[0]) {
+		t.Fatal("default growth kept a stored receive hash that differs from the mnemonic")
+	}
+}
+
+// Default growth derives the stored hashes again, but only new hashes count against the work limit:
+// the storage limit already bounds the stored ones.
+func TestGenerateMLDSA44ImplicitWorkCountsOnlyNewHashes(t *testing.T) {
+	file, _ := generationTestWallet(t)
+	hashes := func() [][]byte {
+		hashes := make([][]byte, 10_000)
+		for i := range hashes {
+			hashes[i] = make([]byte, 32)
+		}
+		return hashes
+	}
+	file.MLDSA44.ExternalPublicKeyHashes, file.MLDSA44.InternalPublicKeyHashes = hashes(), hashes()
+	if err := file.SetLastUsedExternalIndex(9_600); err != nil { // default count 10,101: 202 new hashes
+		t.Fatal(err)
+	}
+	// The limits are checked before the password. Passing them leads to the wrong-password error.
+	err := runGenerateMLDSA44CLI(t, file.Path(), "--password", "wrong")
+	if err == nil || strings.Contains(err.Error(), "default generation would derive") {
+		t.Fatalf("a 202-hash default extension of a 10,000-index pool must pass the limits, got %v", err)
 	}
 }
 

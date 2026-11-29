@@ -157,12 +157,13 @@ func (p *MLDSA44KeyPool) Extend(mnemonic string, size uint32, multisig bool) (*M
 	return &MLDSA44KeyPool{ExternalPublicKeyHashes: external, InternalPublicKeyHashes: internal}, nil
 }
 
-// RebuildCosigner derives both chains of a local cosigner pool from the mnemonic, covering
+// Rebuild derives both chains of a local pool from the mnemonic, covering
 // size indexes or the stored range of a chain if that is longer.
 // matches reports whether the stored hashes equal the derived ones.
-func (p *MLDSA44KeyPool) RebuildCosigner(mnemonic string, size uint32) (rebuilt *MLDSA44KeyPool, matches bool, err error) {
+// multisig selects the mnemonic's multisig cosigner keys.
+func (p *MLDSA44KeyPool) Rebuild(mnemonic string, size uint32, multisig bool) (rebuilt *MLDSA44KeyPool, matches bool, err error) {
 	if p == nil {
-		rebuilt, err = NewMLDSA44KeyPool(mnemonic, size, true)
+		rebuilt, err = NewMLDSA44KeyPool(mnemonic, size, multisig)
 		return rebuilt, err == nil, err
 	}
 	derive := func(chain uint8, existing [][]byte) ([][]byte, error) {
@@ -170,7 +171,7 @@ func (p *MLDSA44KeyPool) RebuildCosigner(mnemonic string, size uint32) (rebuilt 
 		if count > MLDSA44AddressIndexLimit || count > uint64(math.MaxInt) {
 			return nil, errors.Errorf("ML-DSA-44 key count %d exceeds the supported address range", count)
 		}
-		return libhtnwallet.MLDSA44PublicKeyHashes(mnemonic, chain, 0, uint32(count), true)
+		return libhtnwallet.MLDSA44PublicKeyHashes(mnemonic, chain, 0, uint32(count), multisig)
 	}
 	receive, err := derive(libhtnwallet.ExternalKeychain, p.ExternalPublicKeyHashes)
 	if err != nil {
