@@ -441,11 +441,9 @@ func (s *server) collectNextOldBatch() (scanned bool, err error) {
 			return false, err
 		}
 		s.nextRescanIndex = start + numIndexesToQueryForRecentAddresses
-		// Replace any ordinary re-check from the previous round. Keep a handed-off
-		// poll if this scan started too early to satisfy it.
-		s.oldBatchRechecks = slices.DeleteFunc(s.oldBatchRechecks, func(recheck oldBatchRecheck) bool {
-			return recheck.start == start && (!recheck.handedOff || !requestStarted.Before(recheck.notBefore))
-		})
+		// This scan satisfies only the re-checks already due when it started. One due later stays:
+		// this scan can be served the cached answer that re-check waits out.
+		s.finishBatchRechecks(start, requestStarted)
 		s.oldBatchRechecks = append(s.oldBatchRechecks, oldBatchRecheck{start: start, notBefore: s.clock().Add(oldBatchRecheckDelay)})
 		return true, nil
 	}

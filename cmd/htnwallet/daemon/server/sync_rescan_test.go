@@ -586,6 +586,36 @@ func TestStaleNegativeAnswerIsRechecked(t *testing.T) {
 		now.Sub(staleScan), oldBatchRecheckDelay)
 }
 
+// A round that comes back to a batch before its re-check is due can be served the answer the re-check waits
+// out, so it must not move the re-check later.
+func TestOldCursorRevisitKeepsPendingRecheck(t *testing.T) {
+	node := newRecentTestNode()
+	s := newRescanTestServer(t, node, 4500, 20)
+	collectRecentAt(t, s, node, -32*time.Second) // the first sweep
+	address := rescanTestAddress(external, 2050)
+	scanOldBatchAt := func(elapsed time.Duration) {
+		t.Helper()
+		setRecentTestTime(s, node, elapsed)
+		s.nextRescanIndex, s.rescanRoundEnd = 2000, 5500
+		if scanned, err := s.collectNextOldBatch(); err != nil || !scanned || s.nextRescanIndex != 3000 {
+			t.Fatalf("old cursor at %s: scanned %t, %v, next index %d", elapsed, scanned, err, s.nextRescanIndex)
+		}
+	}
+	scanOldBatchAt(0)
+	node.pay(address) // after the node's t=0 negative, which it serves through t=30
+	scanOldBatchAt(30 * time.Second)
+	if s.addressSet[address] != nil {
+		t.Fatal("setup: the t=30 visit should be served the t=0 negative")
+	}
+	setRecentTestTime(s, node, 32*time.Second)
+	if _, err := s.recheckOldBatch(); err != nil {
+		t.Fatal(err)
+	}
+	if s.addressSet[address] == nil {
+		t.Fatal("the t=30 visit moved the re-check due at t=32 later")
+	}
+}
+
 // TestDiscoveryReplacesUnscannableLastUsedIndex pins this case: the keys file records an external
 // last used index no address can have, the internal one is 0, and the far scan finds a coin at external
 // 10500. The discovery must become the external key chain's last used index, so that a later coin at
