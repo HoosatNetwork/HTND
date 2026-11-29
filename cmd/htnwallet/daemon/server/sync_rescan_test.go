@@ -30,6 +30,7 @@ type usableAddressesNode struct {
 	calls       int
 	addresses   int
 	failAddress string
+	answered    map[string]bool // addresses in GetUsableAddresses requests the node answered
 
 	// When cacheTTL is set, each address's answer is kept for cacheTTL as the node does, on the clock now.
 	cacheTTL time.Duration
@@ -137,7 +138,11 @@ func (n *usableAddressesNode) MessageStream(stream protowire.RPC_MessageStreamSe
 				response = &appmessage.GetUsableAddressesResponseMessage{Error: appmessage.RPCErrorf("test scan failure")}
 				break
 			}
+			if n.answered == nil {
+				n.answered = make(map[string]bool)
+			}
 			for _, address := range message.Addresses {
+				n.answered[address] = true
 				if n.isUsable(address) {
 					usable = append(usable, address)
 				}
@@ -155,6 +160,13 @@ func (n *usableAddressesNode) MessageStream(stream protowire.RPC_MessageStreamSe
 			return nil
 		}
 	}
+}
+
+// wasAnswered reports whether the node answered a GetUsableAddresses request that held the address.
+func (n *usableAddressesNode) wasAnswered(address string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.answered[address]
 }
 
 // pay makes the addresses hold a coin.
@@ -572,6 +584,9 @@ func TestStaleNegativeAnswerIsRechecked(t *testing.T) {
 	client := s.backgroundRPCClient
 	s.backgroundRPCClient = closedRPCClient(t)
 	queued := len(s.oldBatchRechecks)
+	if queued == 0 || s.oldBatchRechecks[0].start != 3000 {
+		t.Fatalf("the re-check of the batch at 3000 is not first in the queue: %+v", s.oldBatchRechecks)
+	}
 	sync()
 	if len(s.oldBatchRechecks) != queued || s.oldBatchRechecks[0].start != 3000 {
 		t.Fatalf("a skipped re-check changed the queue from %d to %d entries", queued, len(s.oldBatchRechecks))
@@ -699,6 +714,8 @@ func TestForcedSyncsLeaveNoRecheckBacklog(t *testing.T) {
 	mustCollectRecent(t, s)
 	node.asked()
 	baseCalls, _ := baseSyncCost(s)
+	var due oldBatchRecheck // an old batch's re-check, followed through the burst
+	var coin string
 
 	syncAfter := func(interval time.Duration, forced bool) {
 		t.Helper()
@@ -712,10 +729,25 @@ func TestForcedSyncsLeaveNoRecheckBacklog(t *testing.T) {
 				t.Fatalf("a re-check due %s ago was left for a later sync", now.Sub(recheck.notBefore))
 			}
 		}
+		if coin != "" && !now.Before(due.notBefore) && s.addressSet[coin] == nil {
+			t.Fatalf("the re-check of the batch at %d, due %s ago, was dropped without a scan", due.start, now.Sub(due.notBefore))
+		}
 	}
 	for range 30 {
 		syncAfter(2*time.Second, false)
 	}
+	// Only that re-check scans the batch within the burst: the cursor has just left it.
+	for _, recheck := range s.oldBatchRechecks {
+		if !recheck.handedOff && recheck.start < 74000 && !s.recentBatchIsInWindow(recheck.start) {
+			due = recheck
+			break
+		}
+	}
+	if due.notBefore.IsZero() {
+		t.Fatal("setup: no old batch re-check queued before the burst")
+	}
+	coin = rescanTestAddress(internal, due.start+1) // below the internal last used index
+	node.pay(coin)
 	for range 60 { // One broadcast per second for a minute.
 		syncAfter(time.Second, true)
 	}

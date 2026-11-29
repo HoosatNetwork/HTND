@@ -502,7 +502,13 @@ func TestGenerateMLDSA44MultisigKeepsPeerRangeUntilExchange(t *testing.T) {
 	if err := legacy.Save(); err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.Stat(file.Path())
+	// Stat an open handle: on Windows os.Stat reads the file ID lazily, by path, in os.SameFile.
+	original, err := os.Open(file.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := original.Stat()
+	original.Close()
 	if err != nil {
 		t.Fatal(err)
 	}

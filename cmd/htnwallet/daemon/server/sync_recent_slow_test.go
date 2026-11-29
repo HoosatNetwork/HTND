@@ -26,6 +26,12 @@ func TestSlowRecentPollFindsEarlyCheckedAddress(t *testing.T) {
 				return recentTestEpoch.Add(10 * time.Second)
 			}
 			mustCollectRecent(t, s)
+			node.mu.Lock()
+			entry, cached := node.cache[address]
+			node.mu.Unlock()
+			if !cached || entry.usable || !entry.checkedAt.Equal(recentTestEpoch) {
+				t.Fatalf("setup: the node's entry for the target is %+v (cached %t), want a negative checked at t=0", entry, cached)
+			}
 			node.pay(address)
 			var firstDiscovery time.Duration
 			for tick := 12 * time.Second; tick <= 44*time.Second; tick += 2 * time.Second {
