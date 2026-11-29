@@ -48,3 +48,61 @@ func TestOldCursorKeepsPendingRecentHandoff(t *testing.T) {
 		})
 	}
 }
+
+// A batch that leaves the recent window during a slow poll's verification hands off both deadlines: the
+// poll's next time finds a coin at an address the node checked early, and the verification deadline one
+// at an address it checked late, past that check's cache entry.
+func TestHandoffKeepsSlowPollDeadlines(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		check    time.Duration
+		wantTick int
+	}{
+		{name: "early check", check: 0, wantTick: 32},
+		{name: "late check", check: 4 * time.Second, wantTick: 36},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := newRecentTestNode()
+			s := newRescanTestServer(t, node, 6500, 22000)
+			collectRecentAt(t, s, node, -32*time.Second)
+			node.asked()
+
+			// Slow poll at t=0. Batch 5000 is the first batch polled: the node checks
+			// its addresses at tc.check and the reply arrives at t=5.
+			node.setCheckTime(recentTestEpoch.Add(tc.check))
+			s.now = func() time.Time {
+				node.mu.Lock()
+				defer node.mu.Unlock()
+				if node.calls == 0 {
+					return recentTestEpoch
+				}
+				return recentTestEpoch.Add(5 * time.Second)
+			}
+			mustCollectRecent(t, s)
+			poll := s.recentBatchPolls[5000]
+			if !poll.next.Equal(recentTestEpoch.Add(32*time.Second)) || !poll.verifyUntil.After(recentTestEpoch.Add(34*time.Second)) {
+				t.Fatalf("setup: batch 5000 poll = %+v, want next 32 s and verifyUntil past 34 s", poll)
+			}
+
+			address := rescanTestAddress(external, 5050)
+			node.pay(address) // after the node's negative, which it serves for 30 s
+			s.nextRescanIndex = 16000
+			s.rescanRoundEnd = 23000
+			if err := s.keysFile.SetLastUsedExternalIndex(8500); err != nil { // batch 5000 leaves the window
+				t.Fatal(err)
+			}
+			var discovered int
+			for tick := 6; tick <= 60; tick += 2 {
+				setRecentTestTime(s, node, time.Duration(tick)*time.Second)
+				mustTick(t, s)
+				if discovered == 0 && s.addressSet[address] != nil {
+					discovered = tick
+				}
+			}
+			if discovered != tc.wantTick {
+				t.Errorf("first discovery at %ds (0 means never), want %ds: the first tick after the negative expired",
+					discovered, tc.wantTick)
+			}
+		})
+	}
+}
