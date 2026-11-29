@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"fmt"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +16,8 @@ import (
 	"github.com/HoosatNetwork/HTND/v2/infrastructure/network/netadapter/server/grpcserver/protowire"
 	"github.com/HoosatNetwork/HTND/v2/infrastructure/network/rpcclient"
 	"github.com/HoosatNetwork/HTND/v2/version"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestShowAddressesWithOccupiedNodeSlots(t *testing.T) {
@@ -71,4 +76,71 @@ func TestShowAddressesWithOccupiedNodeSlots(t *testing.T) {
 	if err != nil || len(addresses.GetAddress()) != 1 {
 		t.Fatalf("explicit listing with both node slots occupied: %v, %v", addresses, err)
 	}
+}
+
+// A canceled listing's worker can keep the DAG-info route for up to 30 s. GetBalance must wait for the
+// route before it takes s.lock, or NewAddress, which needs the write lock, waits with it. A caller that
+// cancels stops waiting.
+func TestGetBalanceWaitsForDAGInfoOutsideWalletLock(t *testing.T) {
+	for _, cancelRequest := range []bool{false, true} {
+		t.Run(fmt.Sprintf("canceled=%t", cancelRequest), func(t *testing.T) {
+			node := &usableAddressesNode{usable: map[string]bool{}}
+			s := newRescanTestServer(t, node, 0, 0)
+			s.rpcClient = usableAddressesNodeClient(t, node)
+			address := rescanTestAddress(external, 1)
+			node.pay(address)
+			s.addressSet[address] = &walletAddress{index: 1, keyChain: external}
+			s.nextSyncStartIndex = 1000
+			s.firstSyncDone.Store(true)
+
+			s.dagInfoRequests.init.Do(func() { s.dagInfoRequests.active = make(chan struct{}, 1) })
+			s.dagInfoRequests.active <- struct{}{} // the canceled listing's worker
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := s.GetBalance(ctx, &pb.GetBalanceRequest{})
+				done <- err
+			}()
+			waitUntilGoroutineIn(t, "(*server).getBlockDAGInfo")
+			select {
+			case err := <-done:
+				t.Fatalf("GetBalance returned while the route was held: %v", err)
+			default:
+			}
+			if !s.lock.TryLock() {
+				t.Fatal("GetBalance held the wallet lock while it waited for the DAG-info route")
+			}
+			s.lock.Unlock()
+			if cancelRequest {
+				cancel()
+				select {
+				case err := <-done:
+					if status.Code(err) != codes.Canceled {
+						t.Fatalf("canceled GetBalance returned %v, want Canceled", err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("GetBalance kept waiting for the route after its caller canceled")
+				}
+				<-s.dagInfoRequests.active
+				return
+			}
+			<-s.dagInfoRequests.active // the worker finishes
+			if err := <-done; err != nil {
+				t.Fatalf("GetBalance: %v", err)
+			}
+		})
+	}
+}
+
+// waitUntilGoroutineIn waits until some goroutine's stack contains function.
+func waitUntilGoroutineIn(t *testing.T, function string) {
+	t.Helper()
+	buffer := make([]byte, 1<<20)
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if strings.Contains(string(buffer[:runtime.Stack(buffer, true)]), function) {
+			return
+		}
+	}
+	t.Fatalf("no goroutine reached %s", function)
 }
