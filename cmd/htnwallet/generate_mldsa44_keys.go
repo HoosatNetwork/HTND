@@ -42,6 +42,9 @@ func generateMLDSA44Keys(conf *generateMLDSA44KeysConfig) error {
 	isMultisig := len(keysFile.ExtendedPublicKeys) > 1
 	if !isMultisig {
 		if count <= keysFile.MLDSA44.Size() {
+			if err := keysFile.SyncDirectory(); err != nil {
+				return err
+			}
 			fmt.Printf("The wallet already has ML-DSA-44 keys for at least %d indexes per key chain\n", keysFile.MLDSA44.Size())
 			return nil
 		}
@@ -87,6 +90,9 @@ func generateMLDSA44Keys(conf *generateMLDSA44KeysConfig) error {
 			}
 		}
 		if len(needed) == 0 {
+			if err := keysFile.SyncDirectory(); err != nil {
+				return err
+			}
 			fmt.Printf("The local cosigners already have ML-DSA-44 keys for at least %d indexes per key chain\n", count)
 			return nil
 		}

@@ -350,6 +350,41 @@ func (d countingDirectorySync) Sync() error {
 	return err
 }
 
+func TestSyncDirectoryReportsAndCompletesTheSync(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "keys.json")
+	seedKeysFile(t, path)
+	file, err := ReadKeysFile(&dagconfig.MainnetParams, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	injected := errors.New("injected directory sync failure")
+	openSyncDir = func(dir string) (syncDirectory, error) {
+		directory, err := openDirectoryForSync(dir)
+		if err != nil {
+			return nil, err
+		}
+		return failingDirectorySync{directory, injected}, nil
+	}
+	t.Cleanup(func() { openSyncDir = openDirectoryForSync })
+	if err := file.SyncDirectory(); !errors.Is(err, injected) {
+		t.Fatalf("SyncDirectory returned %v, want the directory sync error", err)
+	}
+	syncs := 0
+	openSyncDir = func(dir string) (syncDirectory, error) {
+		if dir != filepath.Dir(path) {
+			t.Errorf("synced %s, want the keys file's directory", dir)
+		}
+		directory, err := openDirectoryForSync(dir)
+		if err != nil {
+			return nil, err
+		}
+		return countingDirectorySync{directory, &syncs}, nil
+	}
+	if err := file.SyncDirectory(); err != nil || syncs != 1 {
+		t.Fatalf("SyncDirectory: %v after %d syncs, want one sync", err, syncs)
+	}
+}
+
 func TestInternalReservationRetriesAfterDirectorySyncFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "keys.json")
 	seedKeysFile(t, path)

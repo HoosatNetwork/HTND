@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -365,6 +366,25 @@ func TestGenerateMLDSA44ReadsUnderLock(t *testing.T) {
 	}
 	if got := generated.LastUsedExternalIndex(); got != 700 || generated.MLDSA44.Size() != 1201 {
 		t.Fatalf("expected the latest index and matching target, got index %d and size %d", got, generated.MLDSA44.Size())
+	}
+}
+
+// An earlier run can rename the new keys file and then fail to sync its directory. A run that then finds
+// no work must still sync the directory before it reports success.
+func TestGenerateMLDSA44WithoutWorkSyncsDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a directory that can be entered but not opened")
+	}
+	file, _ := generationTestWallet(t)
+	dir := filepath.Dir(file.Path())
+	// Opening the directory for its sync fails; reading and locking the keys file still work.
+	if err := os.Chmod(dir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	err := runGenerateMLDSA44CLI(t, file.Path(), "--count", "500")
+	if err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Fatalf("a run without work must sync the directory, got %v", err)
 	}
 }
 

@@ -686,6 +686,18 @@ func (d *File) save() (bool, error) {
 	return true, directory.Sync()
 }
 
+// SyncDirectory syncs the keys file's directory, which makes an earlier rename of the file durable.
+// A command that finds no work calls it, because an earlier run may have renamed the file and then
+// failed to sync the directory.
+func (d *File) SyncDirectory() error {
+	directory, err := openSyncDir(filepath.Dir(d.path))
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	return directory.Sync()
+}
+
 type syncDirectory interface {
 	Sync() error
 	Close() error
