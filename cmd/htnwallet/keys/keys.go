@@ -467,6 +467,16 @@ func (d *File) LastUsedExternalIndex() uint32 {
 	return d.lastUsedExternalIndex
 }
 
+// ReserveExternalIndex is ReserveInternalIndex for the external key chain.
+func (d *File) ReserveExternalIndex(index uint32) error {
+	previous := d.lastUsedExternalIndex
+	if err := d.SetLastUsedExternalIndex(index); err != nil {
+		d.lastUsedExternalIndex = previous
+		return err
+	}
+	return nil
+}
+
 // SetLastUsedInternalIndex sets the last used index in the internal key chain, and saves the file.
 func (d *File) SetLastUsedInternalIndex(index uint32) error {
 	return d.setLastUsedIndex(&d.lastUsedInternalIndex, index)

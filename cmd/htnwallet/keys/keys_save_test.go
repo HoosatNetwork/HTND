@@ -287,6 +287,69 @@ type failingDirectorySync struct {
 
 func (d failingDirectorySync) Sync() error { return d.err }
 
+func TestExternalReservationRetriesAfterDirectorySyncFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "keys.json")
+	seedKeysFile(t, path)
+	params := &dagconfig.MainnetParams
+	file, err := ReadKeysFile(params, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	injected := errors.New("injected directory sync failure")
+	openSyncDir = func(dir string) (syncDirectory, error) {
+		directory, err := openDirectoryForSync(dir)
+		if err != nil {
+			return nil, err
+		}
+		return failingDirectorySync{directory, injected}, nil
+	}
+	t.Cleanup(func() { openSyncDir = openDirectoryForSync })
+
+	// Each failed reservation must leave the index unrecorded, so the next one saves again.
+	for range 2 {
+		if err := file.ReserveExternalIndex(1); !errors.Is(err, injected) {
+			t.Fatalf("reservation returned %v, want the directory sync error", err)
+		}
+		if got := file.LastUsedExternalIndex(); got != 0 {
+			t.Fatalf("a failed reservation kept index %d in memory, so a retry would not save it", got)
+		}
+	}
+	syncs := 0
+	openSyncDir = func(dir string) (syncDirectory, error) {
+		directory, err := openDirectoryForSync(dir)
+		if err != nil {
+			return nil, err
+		}
+		return countingDirectorySync{directory, &syncs}, nil
+	}
+	if err := file.ReserveExternalIndex(1); err != nil {
+		t.Fatal(err)
+	}
+	if syncs != 1 {
+		t.Fatalf("the successful retry synced the directory %d times, want 1", syncs)
+	}
+	reloaded, err := ReadKeysFile(params, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if memory, disk := file.LastUsedExternalIndex(), reloaded.LastUsedExternalIndex(); memory != 1 || disk != 1 {
+		t.Errorf("retry reserved index %d in memory and %d on disk, want index 1", memory, disk)
+	}
+}
+
+type countingDirectorySync struct {
+	syncDirectory
+	syncs *int
+}
+
+func (d countingDirectorySync) Sync() error {
+	err := d.syncDirectory.Sync()
+	if err == nil {
+		*d.syncs++
+	}
+	return err
+}
+
 func TestInternalReservationRetriesAfterDirectorySyncFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "keys.json")
 	seedKeysFile(t, path)

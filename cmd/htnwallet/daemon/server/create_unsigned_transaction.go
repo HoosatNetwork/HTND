@@ -359,15 +359,16 @@ func (s *server) trackCompoundDestination(address util.Address) error {
 	}
 
 	// A cosigner can supply an empty address past this daemon's last-used index. Record it
-	// now so recent or old address scans can find the output even after a restart.
+	// now so recent or old address scans can find the output even after a restart. A failed
+	// save leaves the index unrecorded, so a retry saves it again.
 	external, internal := s.lastUsedIndexes()
 	if path.keyChain == libhtnwallet.ExternalKeychain && path.index > external {
-		if err := s.keysFile.SetLastUsedExternalIndex(path.index); err != nil {
+		if err := s.keysFile.ReserveExternalIndex(path.index); err != nil {
 			return err
 		}
 	}
 	if path.keyChain == libhtnwallet.InternalKeychain && path.index > internal {
-		if err := s.keysFile.SetLastUsedInternalIndex(path.index); err != nil {
+		if err := s.keysFile.ReserveInternalIndex(path.index); err != nil {
 			return err
 		}
 	}
