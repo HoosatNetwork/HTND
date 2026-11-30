@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 
 	"github.com/HoosatNetwork/HTND/v2/cmd/htnwallet/keys"
@@ -41,11 +42,15 @@ func generateMLDSA44Keys(conf *generateMLDSA44KeysConfig) error {
 	isMultisig := len(keysFile.ExtendedPublicKeys) > 1
 	if !isMultisig {
 		if count <= keysFile.MLDSA44.Size() {
+			if err := keysFile.SyncDirectory(); err != nil {
+				return err
+			}
 			fmt.Printf("The wallet already has ML-DSA-44 keys for at least %d indexes per key chain\n", keysFile.MLDSA44.Size())
 			return nil
 		}
 		if implicit {
 			existing, missing := mldsa44PoolGrowth(keysFile.MLDSA44, count)
+			// Growth also derives the stored hashes again to check them; the storage limit bounds that.
 			if err := checkImplicitMLDSA44Growth(count, existing+missing, missing); err != nil {
 				return err
 			}
@@ -62,11 +67,17 @@ func generateMLDSA44Keys(conf *generateMLDSA44KeysConfig) error {
 	}
 
 	correctedLocalPool := false
+	replaced := 0
 	if !isMultisig {
-		keysFile.MLDSA44, err = keysFile.MLDSA44.Extend(mnemonics[0], count, false)
+		pool, matches, err := keysFile.MLDSA44.Rebuild(mnemonics[0], count, false)
 		if err != nil {
 			return err
 		}
+		if !matches {
+			correctedLocalPool = true
+			replaced = mldsa44HashesReplaced(keysFile.MLDSA44, pool)
+		}
+		keysFile.MLDSA44 = pool
 	} else {
 		needed := make(map[string]string, len(mnemonics))
 		for _, mnemonic := range mnemonics {
@@ -79,6 +90,9 @@ func generateMLDSA44Keys(conf *generateMLDSA44KeysConfig) error {
 			}
 		}
 		if len(needed) == 0 {
+			if err := keysFile.SyncDirectory(); err != nil {
+				return err
+			}
 			fmt.Printf("The local cosigners already have ML-DSA-44 keys for at least %d indexes per key chain\n", count)
 			return nil
 		}
@@ -102,7 +116,7 @@ func generateMLDSA44Keys(conf *generateMLDSA44KeysConfig) error {
 			keysFile.MLDSA44Cosigners = make(map[string]*keys.MLDSA44KeyPool, len(needed))
 		}
 		for publicKey, mnemonic := range needed {
-			pool, matches, err := keysFile.MLDSA44Cosigners[publicKey].RebuildCosigner(mnemonic, count)
+			pool, matches, err := keysFile.MLDSA44Cosigners[publicKey].Rebuild(mnemonic, count, true)
 			if err != nil {
 				return err
 			}
@@ -121,6 +135,9 @@ func generateMLDSA44Keys(conf *generateMLDSA44KeysConfig) error {
 		return err
 	}
 	fmt.Printf("Wrote ML-DSA-44 keys for at least %d indexes per key chain into %s\n", count, keysFile.Path())
+	if replaced > 0 {
+		fmt.Printf("Replaced %d stored ML-DSA-44 key hashes that differed from the keys derived from the mnemonic.\n", replaced)
+	}
 	if correctedLocalPool {
 		fmt.Println("Rebuilt the stored ML-DSA-44 pool for this account from the mnemonic.")
 	}
@@ -128,6 +145,20 @@ func generateMLDSA44Keys(conf *generateMLDSA44KeysConfig) error {
 		fmt.Printf("Share them with the other cosigners with \"htnwallet %s\"\n", exportMLDSA44KeysSubCmd)
 	}
 	return nil
+}
+
+// mldsa44HashesReplaced counts the stored hashes that a rebuilt pool replaces.
+func mldsa44HashesReplaced(stored, rebuilt *keys.MLDSA44KeyPool) (replaced int) {
+	count := func(stored, rebuilt [][]byte) {
+		for i, hash := range stored {
+			if !bytes.Equal(hash, rebuilt[i]) {
+				replaced++
+			}
+		}
+	}
+	count(stored.ExternalPublicKeyHashes, rebuilt.ExternalPublicKeyHashes)
+	count(stored.InternalPublicKeyHashes, rebuilt.InternalPublicKeyHashes)
+	return replaced
 }
 
 func mldsa44PoolGrowth(pool *keys.MLDSA44KeyPool, count uint32) (existing, missing uint64) {
@@ -172,14 +203,12 @@ func exportMLDSA44Keys(conf *exportMLDSA44KeysConfig) error {
 
 // importMLDSA44Keys adds another cosigner's exported ML-DSA-44 keys to the multisig wallet.
 func importMLDSA44Keys(conf *importMLDSA44KeysConfig) error {
-	keysFile, err := keys.ReadKeysFile(conf.NetParams(), conf.KeysFile)
-	if err != nil {
-		return err
-	}
-	err = keysFile.TryLock()
+	// Lock before reading, so a concurrent generation's save is not overwritten with an older snapshot.
+	keysFile, unlock, err := keys.ReadLockedKeysFile(conf.NetParams(), conf.KeysFile)
 	if err != nil {
 		return errors.Wrap(err, "stop the wallet daemon before importing ML-DSA-44 keys")
 	}
+	defer unlock()
 	count, err := keysFile.ImportMLDSA44Cosigners(conf.NetParams(), conf.InputFile)
 	if err != nil {
 		return err

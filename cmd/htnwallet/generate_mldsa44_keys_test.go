@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -263,6 +265,69 @@ func TestGenerateMLDSA44ImplicitFileGrowthNeedsExplicitCount(t *testing.T) {
 	}
 }
 
+func TestGenerateMLDSA44SingleSigGrowthRepairsStoredHashes(t *testing.T) {
+	file, mnemonic := generationTestWallet(t)
+	want, err := libhtnwallet.MLDSA44PublicKeyHashes(mnemonic, libhtnwallet.ExternalKeychain, 4, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A well-formed hash the mnemonic does not produce, as a hand edit or a storage error can leave.
+	file.MLDSA44.ExternalPublicKeyHashes[4] = bytes.Repeat([]byte{0x42}, 32)
+	if err := file.SetLastUsedExternalIndex(1); err != nil { // saves; the default count is now 502
+		t.Fatal(err)
+	}
+
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	original := os.Stdout
+	os.Stdout = writer
+	err = runGenerateMLDSA44CLI(t, file.Path())
+	os.Stdout = original
+	writer.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(output), "Replaced 1 stored ML-DSA-44 key hashes") {
+		t.Errorf("default growth did not report the repair:\n%s", output)
+	}
+	read, err := keys.ReadKeysFile(&dagconfig.MainnetParams, file.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := read.MLDSA44.PublicKeyHash(libhtnwallet.ExternalKeychain, 4); !bytes.Equal(got, want[0]) {
+		t.Fatal("default growth kept a stored receive hash that differs from the mnemonic")
+	}
+}
+
+// Default growth derives the stored hashes again, but only new hashes count against the work limit:
+// the storage limit already bounds the stored ones.
+func TestGenerateMLDSA44ImplicitWorkCountsOnlyNewHashes(t *testing.T) {
+	file, _ := generationTestWallet(t)
+	hashes := func() [][]byte {
+		hashes := make([][]byte, 10_000)
+		for i := range hashes {
+			hashes[i] = make([]byte, 32)
+		}
+		return hashes
+	}
+	file.MLDSA44.ExternalPublicKeyHashes, file.MLDSA44.InternalPublicKeyHashes = hashes(), hashes()
+	if err := file.SetLastUsedExternalIndex(9_600); err != nil { // default count 10,101: 202 new hashes
+		t.Fatal(err)
+	}
+	// The limits are checked before the password. Passing them leads to the wrong-password error.
+	err := runGenerateMLDSA44CLI(t, file.Path(), "--password", "wrong")
+	if err == nil || strings.Contains(err.Error(), "default generation would derive") {
+		t.Fatalf("a 202-hash default extension of a 10,000-index pool must pass the limits, got %v", err)
+	}
+}
+
 func TestGenerateMLDSA44RejectsExplicitCountPastAddressRange(t *testing.T) {
 	file, _ := generationTestWallet(t)
 	err := runGenerateMLDSA44CLI(t, file.Path(), "--count", "2147483649", "--password", "wrong")
@@ -301,6 +366,49 @@ func TestGenerateMLDSA44ReadsUnderLock(t *testing.T) {
 	}
 	if got := generated.LastUsedExternalIndex(); got != 700 || generated.MLDSA44.Size() != 1201 {
 		t.Fatalf("expected the latest index and matching target, got index %d and size %d", got, generated.MLDSA44.Size())
+	}
+}
+
+// An earlier run can rename the new keys file and then fail to sync its directory. A run that then finds
+// no work must still sync the directory before it reports success.
+func TestGenerateMLDSA44WithoutWorkSyncsDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a directory that can be entered but not opened")
+	}
+	file, _ := generationTestWallet(t)
+	dir := filepath.Dir(file.Path())
+	// Opening the directory for its sync fails; reading and locking the keys file still work.
+	if err := os.Chmod(dir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	err := runGenerateMLDSA44CLI(t, file.Path(), "--count", "500")
+	if err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Fatalf("a run without work must sync the directory, got %v", err)
+	}
+}
+
+func TestImportMLDSA44KeysReadsUnderLock(t *testing.T) {
+	file, _ := generationTestWallet(t)
+	lock := flock.New(file.Path() + ".lock")
+	if ok, err := lock.TryLock(); err != nil || !ok {
+		t.Fatalf("acquiring a lock for another writer: %t, %v", ok, err)
+	}
+	defer lock.Close()
+	if err := os.WriteFile(file.Path(), []byte("unreadable"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldArgs := os.Args
+	os.Args = []string{oldArgs[0], importMLDSA44KeysSubCmd, "--keys-file", file.Path(), "--input", filepath.Join(t.TempDir(), "peer.json")}
+	defer func() { os.Args = oldArgs }()
+	command, conf := parseCommandLine()
+	if command != importMLDSA44KeysSubCmd {
+		t.Fatalf("parsed command %q", command)
+	}
+	// An unlocked read would decode the other writer's snapshot and fail before reporting contention.
+	err := importMLDSA44Keys(conf.(*importMLDSA44KeysConfig))
+	if err == nil || !strings.Contains(err.Error(), "locked") || !strings.Contains(err.Error(), "stop the wallet daemon") {
+		t.Fatalf("want lock contention before reading, got %v", err)
 	}
 }
 
@@ -394,7 +502,13 @@ func TestGenerateMLDSA44MultisigKeepsPeerRangeUntilExchange(t *testing.T) {
 	if err := legacy.Save(); err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.Stat(file.Path())
+	// Stat an open handle: on Windows os.Stat reads the file ID lazily, by path, in os.SameFile.
+	original, err := os.Open(file.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := original.Stat()
+	original.Close()
 	if err != nil {
 		t.Fatal(err)
 	}

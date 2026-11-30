@@ -21,7 +21,15 @@ type (
 // address before ML-DSA-44 is active (see isAddressSpendableAt). The total per address comes from the
 // node's balance index. The full balance of a locked address is pending; other addresses use their UTXOs
 // to account for coin maturity.
-func (s *server) GetBalance(_ context.Context, _ *pb.GetBalanceRequest) (*pb.GetBalanceResponse, error) {
+func (s *server) GetBalance(ctx context.Context, _ *pb.GetBalanceRequest) (*pb.GetBalanceResponse, error) {
+	// Wait for the shared DAG-info route before taking s.lock, so writers are not held behind it.
+	// An older DAA score only keeps more coins pending. The wait ends when the caller cancels.
+	dagInfoCtx, cancel := context.WithTimeout(ctx, maxAddressListingRPCTimeout)
+	defer cancel()
+	dagInfo, err := s.getBlockDAGInfo(dagInfoCtx)
+	if err != nil {
+		return nil, err
+	}
 	s.lock.RLock()
 	defer s.lock.RUnlock()
 
@@ -46,10 +54,6 @@ func (s *server) GetBalance(_ context.Context, _ *pb.GetBalanceRequest) (*pb.Get
 	}
 
 	if len(balancesMap) > 0 {
-		dagInfo, err := s.getBlockDAGInfo(context.Background())
-		if err != nil {
-			return nil, err
-		}
 		getUTXOsByAddressesResponse, err := s.rpcClient.GetUTXOsByAddresses(addresses, 0)
 		if err != nil {
 			return nil, err

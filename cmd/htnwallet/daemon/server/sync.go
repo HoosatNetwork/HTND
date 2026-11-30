@@ -361,21 +361,24 @@ func (s *server) handoffFormerRecentBatches() {
 			continue
 		}
 		delete(s.recentBatchPolls, start)
-		// Keep the handoff and any ordinary old re-check. Each has its own
-		// deadline and a scan at or past both can satisfy them together.
-		pending := slices.IndexFunc(s.oldBatchRechecks, func(recheck oldBatchRecheck) bool {
-			return recheck.start == start && recheck.handedOff
-		})
-		if pending >= 0 {
-			if !poll.next.Before(s.oldBatchRechecks[pending].notBefore) {
-				continue
-			}
-			s.oldBatchRechecks = slices.Delete(s.oldBatchRechecks, pending, pending+1)
+		// Hand off the poll's next time, for addresses the node checked early in a slow poll, and
+		// its later verification deadline, for those it checked late. Each stays queued, next to any
+		// ordinary old re-check, until a scan that starts at or after it.
+		deadlines := []time.Time{poll.next}
+		if poll.verifyUntil.After(poll.next) {
+			deadlines = append(deadlines, poll.verifyUntil)
 		}
-		at := sort.Search(len(s.oldBatchRechecks), func(i int) bool {
-			return !s.oldBatchRechecks[i].notBefore.Before(poll.next)
-		})
-		s.oldBatchRechecks = slices.Insert(s.oldBatchRechecks, at, oldBatchRecheck{start: start, notBefore: poll.next, handedOff: true})
+		for _, deadline := range deadlines {
+			if slices.ContainsFunc(s.oldBatchRechecks, func(recheck oldBatchRecheck) bool {
+				return recheck.start == start && recheck.handedOff && recheck.notBefore.Equal(deadline)
+			}) {
+				continue // the same obligation is already queued
+			}
+			at := sort.Search(len(s.oldBatchRechecks), func(i int) bool {
+				return !s.oldBatchRechecks[i].notBefore.Before(deadline)
+			})
+			s.oldBatchRechecks = slices.Insert(s.oldBatchRechecks, at, oldBatchRecheck{start: start, notBefore: deadline, handedOff: true})
+		}
 	}
 }
 
@@ -438,11 +441,9 @@ func (s *server) collectNextOldBatch() (scanned bool, err error) {
 			return false, err
 		}
 		s.nextRescanIndex = start + numIndexesToQueryForRecentAddresses
-		// Replace any ordinary re-check from the previous round. Keep a handed-off
-		// poll if this scan started too early to satisfy it.
-		s.oldBatchRechecks = slices.DeleteFunc(s.oldBatchRechecks, func(recheck oldBatchRecheck) bool {
-			return recheck.start == start && (!recheck.handedOff || !requestStarted.Before(recheck.notBefore))
-		})
+		// This scan satisfies only the re-checks already due when it started. One due later stays:
+		// this scan can be served the cached answer that re-check waits out.
+		s.finishBatchRechecks(start, requestStarted)
 		s.oldBatchRechecks = append(s.oldBatchRechecks, oldBatchRecheck{start: start, notBefore: s.clock().Add(oldBatchRecheckDelay)})
 		return true, nil
 	}

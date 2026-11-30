@@ -51,6 +51,12 @@ func TestRecentPollAllowsForLateNodeCheck(t *testing.T) {
 		return recentTestEpoch.Add(3500 * time.Millisecond)
 	}
 	mustCollectRecent(t, s)
+	node.mu.Lock()
+	entry, cached := node.cache[address]
+	node.mu.Unlock()
+	if !cached || entry.usable || !entry.checkedAt.Equal(recentTestEpoch.Add(3*time.Second)) {
+		t.Fatalf("setup: the node's entry for the target is %+v (cached %t), want a negative checked at t=3", entry, cached)
+	}
 	node.pay(address)
 	collectRecentAt(t, s, node, 32*time.Second)
 	collectRecentAt(t, s, node, 34*time.Second)
@@ -68,6 +74,9 @@ func TestRecentSweepRetriesWarmNodeCache(t *testing.T) {
 	node.askAsAnotherClient(address)
 	node.pay(address)
 	collectRecentAt(t, s, node, 0)
+	if !node.wasAnswered(address) {
+		t.Fatal("setup: the initial scan did not ask the node about the target")
+	}
 	if s.addressSet[address] != nil {
 		t.Fatal("the initial scan should receive the shared cached negative")
 	}
@@ -307,6 +316,9 @@ func TestIncompleteFirstSweepRetriesSuccessfulPrefix(t *testing.T) {
 	node.failScanOf(rescanTestAddress(external, 1000))
 	if err := s.collectRecentAddresses(false); err == nil || !strings.Contains(err.Error(), "test scan failure") {
 		t.Fatalf("first sweep returned %v, want the second batch's RPC failure", err)
+	}
+	if !node.wasAnswered(rescanTestAddress(external, 0)) {
+		t.Fatal("setup: the node did not answer batch 0 before the sweep failed at batch 1000")
 	}
 	address := rescanTestAddress(external, 0)
 	node.pay(address)
