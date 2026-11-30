@@ -17,8 +17,23 @@ import (
 	"google.golang.org/grpc/metadata"
 )
 
-// sentinel error used to indicate a compound attempt hit the daemon rate limit
-var errRateLimited = errors.New("rate limited")
+// compoundBroadcastFailure returns what to tell the user about a refused compound broadcast, and how
+// long to wait before the next attempt.
+//
+// The node allows each address a number of compound transactions per minute. A compound refused over
+// that limit used to print "backing off for 30s" and then not wait at all: the next attempt came with
+// the next tick, as little as six seconds later, into the same limit.
+func compoundBroadcastFailure(err error) (message string, backoff time.Duration) {
+	errString := err.Error()
+	switch {
+	case strings.Contains(errString, "Compound transaction rate limit exceeded"):
+		return "RATE LIMITED, backing off for 30s", 30 * time.Second
+	case strings.Contains(errString, "already spent by transaction"):
+		return "COMPOUND INPUTS WENT STALE, refreshing UTXOs and retrying in 5s", 5 * time.Second
+	default:
+		return fmt.Sprintf("COMPOUND SUBMIT FAILED, backing off for 30s, err: %s", err), 30 * time.Second
+	}
+}
 
 func autoCompound(conf *autoCompoundConfig) error {
 	if conf.CompoundRate < 6 {
@@ -130,20 +145,9 @@ func compoundOnce(
 		IsHighPriority: &isHighPriority,
 	})
 	if err != nil {
-		errString := err.Error()
-		// Handle rate limit gracefully
-		switch {
-		case strings.Contains(errString, "Compound transaction rate limit exceeded"):
-			fmt.Printf("[%s] RATE LIMITED, backing off for 30s\n", time.Now().Format("15:04:05"))
-			return errRateLimited
-		case strings.Contains(errString, "already spent by transaction"):
-			fmt.Printf("[%s] COMPOUND INPUTS WENT STALE, refreshing UTXOs and retrying in 5s\n", time.Now().Format("15:04:05"))
-			time.Sleep(5 * time.Second)
-			return nil
-		default:
-			fmt.Printf("[%s] COMPOUND SUBMIT FAILED, backing off for 30s, err: %s\n", time.Now().Format("15:04:05"), err)
-		}
-		time.Sleep(30 * time.Second)
+		message, backoff := compoundBroadcastFailure(err)
+		fmt.Printf("[%s] %s\n", time.Now().Format("15:04:05"), message)
+		time.Sleep(backoff)
 		return nil
 	}
 
