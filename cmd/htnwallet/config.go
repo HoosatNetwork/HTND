@@ -53,6 +53,8 @@ type createConfig struct {
 	NumPublicKeys     uint32 `long:"num-public-keys" short:"n" description:"Total number of keys" default:"1"`
 	ECDSA             bool   `long:"ecdsa" description:"Create an ECDSA wallet"`
 	Import            bool   `long:"import" short:"i" description:"Import private keys (as opposed to generating them)"`
+	RawMnemonic       bool   `long:"raw-mnemonic" description:"With --import, preserve legacy whitespace between mnemonic words when restoring a wallet created by an earlier htnwallet"`
+	NormalizeMnemonic bool   `long:"normalize-mnemonic" description:"With --import, replace whitespace between mnemonic words with single spaces, changing the keys if spacing differs"`
 	config.NetworkFlags
 }
 
