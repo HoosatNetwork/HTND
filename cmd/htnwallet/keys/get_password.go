@@ -4,17 +4,39 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"golang.org/x/term"
 )
 
-// GetPassword was adapted from https://gist.github.com/jlinoff/e8e26b4ffa38d379c7f1891fd174a6d0#file-getpassword2-go
+// GetPassword reads a wallet password, which can also be supplied with --password.
 func GetPassword(prompt string) string {
+	return GetSecret(prompt, "--password")
+}
+
+// GetSecret reads hidden terminal input. On error it prints a diagnostic and exits.
+// On non-terminal input the diagnostic names the flag that supplies the same value.
+func GetSecret(prompt, flag string) string {
+	p, err := readPassword(int(syscall.Stdin), prompt, flag)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	return p
+}
+
+// readPassword was adapted from https://gist.github.com/jlinoff/e8e26b4ffa38d379c7f1891fd174a6d0#file-getpassword2-go
+func readPassword(fd int, prompt, flag string) (string, error) {
+	if !term.IsTerminal(fd) {
+		return "", fmt.Errorf("cannot ask %q because standard input is not a terminal. Supply the value with %s",
+			strings.TrimSpace(prompt), flag)
+	}
+
 	// Get the initial state of the terminal.
-	initialTermState, e1 := term.GetState(int(syscall.Stdin))
-	if e1 != nil {
-		panic(e1)
+	initialTermState, err := term.GetState(fd)
+	if err != nil {
+		return "", err
 	}
 
 	// Restore it in the event of an interrupt.
@@ -23,20 +45,19 @@ func GetPassword(prompt string) string {
 	signal.Notify(c, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		<-c
-		_ = term.Restore(int(syscall.Stdin), initialTermState)
+		_ = term.Restore(fd, initialTermState)
 		os.Exit(1)
 	}()
+	// Stop looking for ^C on the channel.
+	defer signal.Stop(c)
 
 	// Now get the password.
 	fmt.Print(prompt)
-	p, err := term.ReadPassword(int(syscall.Stdin))
+	p, err := term.ReadPassword(fd)
 	fmt.Println()
 	if err != nil {
-		panic(err)
+		return "", err
 	}
 
-	// Stop looking for ^C on the channel.
-	signal.Stop(c)
-
-	return string(p)
+	return string(p), nil
 }
