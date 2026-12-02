@@ -5,6 +5,14 @@
 
 Hoosat Network Daemon is the reference full node implementation for Hoosat Network, written in Go (Golang).
 
+## Discord
+
+The Discord invite link is <A HREF='https://discord.gg/kGa26aXeu'>https://discord.gg/kGa26aXeu</a>
+
+## Website
+
+The website is at  <A HREF='https://hoosat.network/'>https://hoosat.network/</a>
+
 ## CONTRIBUTING
 
 
@@ -93,13 +101,7 @@ of the basic operations work with zero configuration.
 $ htnd
 ```
 
-## Discord
 
-<!-- TODO: the invite link is missing. Add the project's real Discord invite here; it was not
-     recorded anywhere in this repository, and inviting people to a guessed URL would be worse
-     than an honest gap. -->
-
-The Discord invite link is <A HREF='https://discord.gg/VQsraB2Y8'>here</a>
 
 ## Issue Tracker
 
