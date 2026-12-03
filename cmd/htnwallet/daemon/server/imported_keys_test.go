@@ -164,6 +164,12 @@ func TestImportedWalletHandsOutItsOwnAddresses(t *testing.T) {
 	if response.Address != receive1 || response.P2PkAddress != receive1 || response.P2PkhAddress == "" || response.P2ShAddress == "" {
 		t.Fatalf("NewAddress returned %+v, want the unused receive address %s", response, receive1)
 	}
+	// GetBalance reads s.addressSet, so every returned form must be tracked, not only P2PK.
+	for _, address := range []string{response.P2PkAddress, response.P2PkhAddress, response.P2ShAddress} {
+		if _, tracked := s.addressSet[address]; !tracked {
+			t.Fatalf("NewAddress returned %s but does not track it", address)
+		}
+	}
 	_, err = s.NewAddress(context.Background(), &pb.NewAddressRequest{})
 	if err == nil || !strings.Contains(err.Error(), "--num-addresses") {
 		t.Fatalf("NewAddress with every receive address in use: got %v", err)
