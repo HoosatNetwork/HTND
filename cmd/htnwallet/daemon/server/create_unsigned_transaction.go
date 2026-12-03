@@ -663,6 +663,7 @@ func (s *server) buildSendWithCoins(toAddress util.Address, amount uint64, isSen
 		}
 
 		fee := feeFor(massWithoutChange)
+		automaticMLDSA44 := namedChange == nil && anyInputIsMLDSA44(selectedUTXOs)
 		if isSendAll {
 			if totalValue <= fee {
 				return nil, errors.Errorf("Insufficient funds for send all: %f available, while the fee is %f",
@@ -677,14 +678,13 @@ func (s *server) buildSendWithCoins(toAddress util.Address, amount uint64, isSen
 					"below the relay dust threshold", totalValue-fee, fee)
 			}
 			transaction.Tx.Outputs[0].Value = totalValue - fee
-			return finalizeSend(transaction, nil)
+			return s.finalizePaymentOnly(transaction, namedChange, namedChangePath, useExistingChangeAddress, automaticMLDSA44)
 		}
 
 		required = amount + fee
 		if totalValue < required {
 			continue
 		}
-		automaticMLDSA44 := namedChange == nil && anyInputIsMLDSA44(selectedUTXOs)
 		if totalValue == required {
 			return s.finalizePaymentOnly(transaction, namedChange, namedChangePath, useExistingChangeAddress, automaticMLDSA44)
 		}
