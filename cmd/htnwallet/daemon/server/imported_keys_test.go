@@ -204,13 +204,19 @@ func TestImportedWalletHandsOutItsOwnAddresses(t *testing.T) {
 		address:   s.addressSet[named.String()],
 	}}
 	s.txMassCalculator = txmass.NewCalculator(s.params.MassPerTxByte, s.params.MassPerScriptPubKeyByte, s.params.MassPerSigOp)
-	txs, err := s.buildSendTransaction(named, 500_000, false, []string{named.String()}, true, nil, feeTestVirtualDAAScore)
+	// Pay another address, so that swapped payment and change outputs cannot pass.
+	recipient, err := libhtnwallet.ImportedKeyAddress(s.params, importedKeys[0].ExtendedPublicKey,
+		libhtnwallet.SingleSigAddressTypeP2PKH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	txs, err := s.buildSendTransaction(recipient, 500_000, false, []string{named.String()}, true, nil, feeTestVirtualDAAScore)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sent := parseSent(t, &feeWallet{params: s.params}, [][]byte{txs.transaction}, nil)
-	if len(sent.outputs) != 2 || sent.outputs[1] != named.String() {
-		t.Fatalf("got %+v, want change to %s", sent, named)
+	if !slices.Equal(sent.outputs, []string{recipient.String(), named.String()}) {
+		t.Fatalf("got %+v, want payment to %s and change to %s", sent, recipient, named)
 	}
 
 	s, rawKeyAddress := newPrivateKeyWalletServer(t)
