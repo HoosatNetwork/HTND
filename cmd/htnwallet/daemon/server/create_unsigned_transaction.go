@@ -459,6 +459,12 @@ func (s *server) selectUTXOsForCompoundingAt(virtualDAAScore uint64, fromAddress
 		return nil, skipped, errors.New("need at least 2 UTXOs to compound")
 	}
 	fee := uint64(len(selectedUTXOs)) * feePerInput
+	// Like the builder, drop the last input while the coins cannot pay their flat fee.
+	for totalValue <= fee && len(selectedUTXOs) > 2 {
+		totalValue -= selectedUTXOs[len(selectedUTXOs)-1].UTXOEntry.Amount()
+		selectedUTXOs = selectedUTXOs[:len(selectedUTXOs)-1]
+		fee -= feePerInput
+	}
 	if totalValue <= fee {
 		return nil, skipped, errors.Errorf("not enough funds: total %d sompi < fee %d sompi", totalValue, fee)
 	}
