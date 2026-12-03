@@ -106,3 +106,58 @@ func TestHandoffKeepsSlowPollDeadlines(t *testing.T) {
 		})
 	}
 }
+
+// A poll made during a slow poll's verification keeps the pending poll time, and a batch that leaves the
+// recent window hands off both pending deadlines, whichever comes first.
+func TestHandoffKeepsDeadlinesAfterVerificationPolls(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		check    time.Duration // when the node checks the target during the slow poll at t=0..10
+		leaveAt  int           // the first tick after the batch leaves the recent window
+		wantTick int
+	}{
+		// The node checks the target at t=0. A verification poll at t=12 gets the cached negative.
+		{name: "early verification poll", check: 0, leaveAt: 14, wantTick: 32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := newRecentTestNode()
+			// A long rescan round keeps the old cursor away from batch 5000 for the whole test.
+			s := newRescanTestServer(t, node, 6500, 60000)
+			collectRecentAt(t, s, node, -32*time.Second)
+
+			node.setCheckTime(recentTestEpoch.Add(tc.check))
+			s.now = func() time.Time {
+				node.mu.Lock()
+				defer node.mu.Unlock()
+				if node.calls == 0 {
+					return recentTestEpoch
+				}
+				return recentTestEpoch.Add(10 * time.Second)
+			}
+			node.asked()
+			mustCollectRecent(t, s)
+			address := rescanTestAddress(external, 5050)
+			node.pay(address) // after the node's negative, which it serves for 30 s
+			s.nextRescanIndex = 16000
+			s.rescanRoundEnd = 61000
+
+			var discovered int
+			for tick := 12; tick <= 70; tick += 2 {
+				if tick == tc.leaveAt {
+					if err := s.keysFile.SetLastUsedExternalIndex(8500); err != nil { // batch 5000 leaves the window
+						t.Fatal(err)
+					}
+				}
+				setRecentTestTime(s, node, time.Duration(tick)*time.Second)
+				mustTick(t, s)
+				if discovered == 0 && s.addressSet[address] != nil {
+					discovered = tick
+				}
+			}
+			if discovered != tc.wantTick {
+				t.Errorf("first discovery at %ds (0 means never), want %ds: the first tick after the negative expired",
+					discovered, tc.wantTick)
+			}
+		})
+	}
+}

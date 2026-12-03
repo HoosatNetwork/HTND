@@ -313,8 +313,9 @@ func (s *server) collectRecentBatch(start uint32) (bool, error) {
 		poll.verifyUntil = finished.Add(recentBatchRescanInterval)
 	case !poll.verifyUntil.IsZero() && !requestStarted.Before(poll.verifyUntil):
 		poll.verifyUntil = time.Time{}
-	case poll.verifyUntil.IsZero() && requestStarted.Before(poll.next):
-		// An early forced poll may still get a cached answer. Keep the scheduled poll.
+	}
+	if requestStarted.Before(poll.next) {
+		// An early poll, forced or verifying, may still get a cached answer. Keep the scheduled poll.
 		next = poll.next
 	}
 	if slow && cacheExpired.After(poll.verifyUntil) {
