@@ -19,6 +19,7 @@ import (
 	"github.com/pkg/errors"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 // TODO: Implement a better fee estimation mechanism
@@ -113,15 +114,15 @@ func (s *server) createUnsignedCompoundTransaction(ctx context.Context, address 
 		refreshed = true
 	}
 
-	selectedUTXOs, skipped, err := s.selectUTXOsForCompounding(fromAddresses, toAddress)
-	if err != nil && !refreshed {
+	selectedUTXOs, skipped, err := s.selectUTXOsForCompounding(ctx, fromAddresses, toAddress)
+	if err != nil && !refreshed && ctx.Err() == nil {
 		// The reused set may just have run out of coins this daemon has not already spent; only a
 		// fresh one can tell that apart from there being nothing left to compound.
 		err = s.refreshCompoundUTXOs(limit)
 		if err != nil {
 			return nil, err
 		}
-		selectedUTXOs, skipped, err = s.selectUTXOsForCompounding(fromAddresses, toAddress)
+		selectedUTXOs, skipped, err = s.selectUTXOsForCompounding(ctx, fromAddresses, toAddress)
 	}
 	if err != nil {
 		return nil, compoundErrorWithSkips(err, toAddress, skipped)
@@ -139,6 +140,10 @@ func (s *server) finishCompound(ctx context.Context, selectedUTXOs []*libhtnwall
 		return nil, compoundErrorWithSkips(err, toAddress, skipped)
 	}
 
+	// A canceled caller cannot receive the transaction, so record neither its destination nor its inputs.
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
 	if err := s.trackCompoundDestination(toAddress); err != nil {
 		return nil, compoundErrorWithSkips(err, toAddress, skipped)
 	}
@@ -317,8 +322,12 @@ retrySubset:
 	}
 }
 
-func (s *server) selectUTXOsForCompounding(fromAddresses []*walletAddress, toAddress util.Address) ([]*libhtnwallet.UTXO, int, error) {
-	dagInfo, err := s.getBlockDAGInfo(context.Background())
+func (s *server) selectUTXOsForCompounding(ctx context.Context, fromAddresses []*walletAddress, toAddress util.Address,
+) ([]*libhtnwallet.UTXO, int, error) {
+	// Bounded like GetBalance: the caller holds s.lock, and a canceled caller stops waiting.
+	dagInfoCtx, cancel := context.WithTimeout(ctx, maxAddressListingRPCTimeout)
+	defer cancel()
+	dagInfo, err := s.getBlockDAGInfo(dagInfoCtx)
 	if err != nil {
 		return nil, 0, errors.Wrap(err, "failed to get DAG info")
 	}

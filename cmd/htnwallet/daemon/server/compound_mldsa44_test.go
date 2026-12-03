@@ -15,7 +15,9 @@ import (
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/utils/utxo"
 	"github.com/HoosatNetwork/HTND/v2/util"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 // TestCompoundKeepsMLDSA44CoinsOutOfOtherAddresses pins which coins a compound may take: ML-DSA-44
@@ -320,4 +322,53 @@ func TestCompoundSuccessSetsSkipTrailer(t *testing.T) {
 		!strings.Contains(notices[0], destination.String()+" is a classical address") {
 		t.Fatalf("the response trailer should include the skip count and reason, got %q", notices)
 	}
+}
+
+// A caller that cancels while a compound waits for the node never receives the transaction. The compound
+// must then leave its inputs unreserved and its destination unrecorded, or a retry finds the inputs taken.
+func TestCanceledCompoundReservesNothing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	schnorr := &walletAddress{index: 1, keyChain: libhtnwallet.ExternalKeychain}
+
+	t.Run("while waiting for DAG info", func(t *testing.T) {
+		w := newMLWallet(t, 1, 1)
+		w.s.usedOutpoints = make(map[externalapi.DomainOutpoint]time.Time)
+		w.s.nextSyncStartIndex = 1000
+		w.s.firstSyncDone.Store(true)
+		address := w.address(t, schnorr)
+		w.s.addressSet[address.String()] = schnorr
+		node := &coinNode{}
+		node.coins = append(node.coins, testNodeCoin(t, address, 1, 300_000_000, 1),
+			testNodeCoin(t, address, 2, 2_000_000, 1))
+		node.virtualDAAScore.Store(feeTestVirtualDAAScore)
+		connectCoinNode(t, w.s, node)
+
+		_, err := w.s.createUnsignedCompoundTransaction(ctx, address.String(), nil, 10000)
+		if status.Code(err) != codes.Canceled || len(w.s.usedOutpoints) != 0 {
+			t.Fatalf("canceled compound returned %v and reserved %d inputs", err, len(w.s.usedOutpoints))
+		}
+	})
+
+	t.Run("before recording the result", func(t *testing.T) {
+		w := newMLWallet(t, 1, 1)
+		const index = 2000
+		extendCompoundTestPool(w.s.keysFile.MLDSA44, index+1)
+		w.s.indexCompoundP2SHAddresses()
+		destination := w.address(t, &walletAddress{index: index, keyChain: libhtnwallet.ExternalKeychain,
+			mldsa44: true, mldsa44Form: libhtnwallet.MLDSA44AddressFormP2SH})
+		w.s.usedOutpoints = make(map[externalapi.DomainOutpoint]time.Time)
+		w.fund(t, coinSpec{schnorr, 12_000_000}, coinSpec{schnorr, 3_000_000})
+		selected, skipped, err := w.s.selectUTXOsForCompoundingAt(feeTestVirtualDAAScore, nil, destination)
+		if err != nil || len(selected) != 2 {
+			t.Fatalf("selected %d with %v", len(selected), err)
+		}
+
+		_, err = w.s.finishCompound(ctx, selected, destination, skipped)
+		if status.Code(err) != codes.Canceled || len(w.s.usedOutpoints) != 0 ||
+			w.s.addressSet[destination.String()] != nil || w.s.keysFile.LastUsedExternalIndex() >= index {
+			t.Fatalf("canceled compound returned %v, reserved %d inputs, tracked %v, last used index %d",
+				err, len(w.s.usedOutpoints), w.s.addressSet[destination.String()], w.s.keysFile.LastUsedExternalIndex())
+		}
+	})
 }
