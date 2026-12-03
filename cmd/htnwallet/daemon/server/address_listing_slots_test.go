@@ -10,6 +10,7 @@ import (
 
 	"github.com/HoosatNetwork/HTND/v2/app/appmessage"
 	"github.com/HoosatNetwork/HTND/v2/cmd/htnwallet/daemon/pb"
+	"github.com/HoosatNetwork/HTND/v2/cmd/htnwallet/libhtnwallet"
 	"github.com/HoosatNetwork/HTND/v2/infrastructure/network/netadapter/router"
 	netserver "github.com/HoosatNetwork/HTND/v2/infrastructure/network/netadapter/server"
 	"github.com/HoosatNetwork/HTND/v2/infrastructure/network/netadapter/server/grpcserver"
@@ -145,6 +146,18 @@ func TestNewMLDSA44AddressWaitsForDAGInfoOutsideWalletLock(t *testing.T) {
 	if index := s.keysFile.LastUsedExternalIndex(); index != 1 {
 		t.Fatalf("a canceled NewAddress moved the last used index to %d", index)
 	}
+}
+
+// GetExternalSpendableUTXOs must not wait for the DAG-info route under the wallet read lock either: a writer
+// waiting for the lock keeps every later reader out.
+func TestExternalSpendableUTXOsWaitsForDAGInfoOutsideWalletLock(t *testing.T) {
+	w := newMLWallet(t, 1, 1)
+	address := w.address(t, &walletAddress{index: 1, keyChain: libhtnwallet.ExternalKeychain}).String()
+	connectCoinNode(t, w.s, &coinNode{})
+	checkWaitsForDAGInfoOutsideWalletLock(t, w.s, func(ctx context.Context) error {
+		_, err := w.s.GetExternalSpendableUTXOs(ctx, &pb.GetExternalSpendableUTXOsRequest{Address: address})
+		return err
+	})
 }
 
 // checkWaitsForDAGInfoOutsideWalletLock holds the DAG-info route as a canceled listing's worker would, runs
