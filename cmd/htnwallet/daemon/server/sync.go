@@ -363,10 +363,11 @@ func (s *server) handoffFormerRecentBatches() {
 		}
 		delete(s.recentBatchPolls, start)
 		// Hand off the poll's next time, for addresses the node checked early in a slow poll, and
-		// its later verification deadline, for those it checked late. Each stays queued, next to any
+		// its verification deadline, for those it checked late. The deadline can come first: a due
+		// poll during verification moves the next time past it. Each stays queued, next to any
 		// ordinary old re-check, until a scan that starts at or after it.
 		deadlines := []time.Time{poll.next}
-		if poll.verifyUntil.After(poll.next) {
+		if !poll.verifyUntil.IsZero() && !poll.verifyUntil.Equal(poll.next) {
 			deadlines = append(deadlines, poll.verifyUntil)
 		}
 		for _, deadline := range deadlines {

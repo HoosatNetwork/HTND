@@ -118,6 +118,9 @@ func TestHandoffKeepsDeadlinesAfterVerificationPolls(t *testing.T) {
 	}{
 		// The node checks the target at t=0. A verification poll at t=12 gets the cached negative.
 		{name: "early verification poll", check: 0, leaveAt: 14, wantTick: 32},
+		// The node checks the target at t=9. The due poll at t=32 gets the cached negative and moves the
+		// poll time to t=64; the verification deadline, just after t=40, comes first: the t=42 tick.
+		{name: "verification deadline before poll time", check: 9 * time.Second, leaveAt: 34, wantTick: 42},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			node := newRecentTestNode()
@@ -155,8 +158,7 @@ func TestHandoffKeepsDeadlinesAfterVerificationPolls(t *testing.T) {
 				}
 			}
 			if discovered != tc.wantTick {
-				t.Errorf("first discovery at %ds (0 means never), want %ds: the first tick after the negative expired",
-					discovered, tc.wantTick)
+				t.Errorf("first discovery at %ds (0 means never), want %ds", discovered, tc.wantTick)
 			}
 		})
 	}
