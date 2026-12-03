@@ -21,7 +21,7 @@ const maxImportedWebWalletAddresses = 10_000
 func importPrivateKey(conf *importPrivateKeyConfig) error {
 	privateKey := conf.PrivateKey
 	if privateKey == "" {
-		privateKey = keys.GetPassword("Enter the private key (hex): ")
+		privateKey = keys.GetSecret("Enter the private key (hex): ", "--private-key")
 	}
 	privateKey = strings.ToLower(strings.TrimSpace(privateKey))
 
@@ -120,7 +120,7 @@ func webWalletSecret(conf *importWebWalletConfig) (string, error) {
 
 	exportPassword := conf.ExportPassword
 	if exportPassword == "" {
-		exportPassword = keys.GetPassword("Enter the web wallet export's password: ")
+		exportPassword = keys.GetSecret("Enter the web wallet export's password: ", "--export-password")
 	}
 	decrypted, err := libhtnwallet.DecryptWebWalletExport(export, exportPassword)
 	if err != nil {

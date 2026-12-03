@@ -13,8 +13,10 @@ import (
 	"github.com/HoosatNetwork/HTND/v2/cmd/htnwallet/keys"
 	"github.com/HoosatNetwork/HTND/v2/cmd/htnwallet/libhtnwallet"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/model/externalapi"
+	"github.com/HoosatNetwork/HTND/v2/domain/consensus/utils/txscript"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/utils/utxo"
 	"github.com/HoosatNetwork/HTND/v2/domain/dagconfig"
+	"github.com/HoosatNetwork/HTND/v2/util/txmass"
 )
 
 // newImportedWalletServer returns a synced server for a keys file holding the given imported wallet.
@@ -162,28 +164,59 @@ func TestImportedWalletHandsOutItsOwnAddresses(t *testing.T) {
 	if response.Address != receive1 || response.P2PkAddress != receive1 || response.P2PkhAddress == "" || response.P2ShAddress == "" {
 		t.Fatalf("NewAddress returned %+v, want the unused receive address %s", response, receive1)
 	}
+	// GetBalance reads s.addressSet, so every returned form must be tracked, not only P2PK.
+	for _, address := range []string{response.P2PkAddress, response.P2PkhAddress, response.P2ShAddress} {
+		if _, tracked := s.addressSet[address]; !tracked {
+			t.Fatalf("NewAddress returned %s but does not track it", address)
+		}
+	}
 	_, err = s.NewAddress(context.Background(), &pb.NewAddressRequest{})
 	if err == nil || !strings.Contains(err.Error(), "--num-addresses") {
 		t.Fatalf("NewAddress with every receive address in use: got %v", err)
 	}
 
 	for _, want := range []string{change0, change1, change0} {
-		address, _, err := s.changeAddress(false, nil, false)
+		address, walletAddr, err := s.deriveChangeAddress(false, false)
 		if err != nil {
 			t.Fatalf("changeAddress: %+v", err)
+		}
+		if err := s.commitChange(&changeOutput{address: address, walletAddr: walletAddr, fresh: true}); err != nil {
+			t.Fatalf("commitChange: %+v", err)
 		}
 		if address.String() != want {
 			t.Fatalf("got change address %s, want %s", address, want)
 		}
 	}
 
-	fromAddress := s.addressSet[receive1]
-	address, _, err := s.changeAddress(true, []*walletAddress{fromAddress}, false)
+	named, err := libhtnwallet.ImportedKeyAddress(s.params, importedKeys[1].ExtendedPublicKey,
+		libhtnwallet.SingleSigAddressTypeP2PKH)
 	if err != nil {
-		t.Fatalf("changeAddress: %+v", err)
+		t.Fatal(err)
 	}
-	if address.String() != receive1 {
-		t.Fatalf("change with --use-existing-change-address went to %s, not the from address %s", address, receive1)
+	script, err := txscript.PayToAddrScript(named)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.addressSet[named.String()] = s.importedAddresses[named.String()]
+	s.utxosSortedByAmount = []*walletUTXO{{
+		Outpoint:  &externalapi.DomainOutpoint{Index: 1},
+		UTXOEntry: utxo.NewUTXOEntry(1_000_000, script, false, 1),
+		address:   s.addressSet[named.String()],
+	}}
+	s.txMassCalculator = txmass.NewCalculator(s.params.MassPerTxByte, s.params.MassPerScriptPubKeyByte, s.params.MassPerSigOp)
+	// Pay another address, so that swapped payment and change outputs cannot pass.
+	recipient, err := libhtnwallet.ImportedKeyAddress(s.params, importedKeys[0].ExtendedPublicKey,
+		libhtnwallet.SingleSigAddressTypeP2PKH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	txs, err := s.buildSendTransaction(recipient, 500_000, false, []string{named.String()}, true, nil, feeTestVirtualDAAScore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := parseSent(t, &feeWallet{params: s.params}, [][]byte{txs.transaction}, nil)
+	if !slices.Equal(sent.outputs, []string{recipient.String(), named.String()}) {
+		t.Fatalf("got %+v, want payment to %s and change to %s", sent, recipient, named)
 	}
 
 	s, rawKeyAddress := newPrivateKeyWalletServer(t)
@@ -195,9 +228,12 @@ func TestImportedWalletHandsOutItsOwnAddresses(t *testing.T) {
 		if response.Address != rawKeyAddress {
 			t.Fatalf("a private key wallet handed out %s, not its address %s", response.Address, rawKeyAddress)
 		}
-		address, _, err := s.changeAddress(false, nil, false)
+		address, walletAddr, err := s.deriveChangeAddress(false, false)
 		if err != nil {
 			t.Fatalf("changeAddress: %+v", err)
+		}
+		if err := s.commitChange(&changeOutput{address: address, walletAddr: walletAddr, fresh: true}); err != nil {
+			t.Fatalf("commitChange: %+v", err)
 		}
 		if address.String() != rawKeyAddress {
 			t.Fatalf("a private key wallet's change went to %s, not its address %s", address, rawKeyAddress)

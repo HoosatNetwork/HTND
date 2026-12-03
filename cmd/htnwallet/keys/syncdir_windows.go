@@ -2,10 +2,13 @@
 
 package keys
 
-// syncDir does nothing on Windows.
-// There is no way to flush a directory there: opening one and calling Sync on the handle fails with
-// "Access is denied". The rename in Save is still atomic - MoveFileEx replaces the destination in a
-// single step - so only the extra durability barrier is missing, not the crash-safety of the swap.
-func syncDir(_ string) error {
-	return nil
+// Windows cannot sync an open directory handle, so the directory sync is skipped. The replacement is
+// still a single os.Rename, which Go does not guarantee to be atomic on Windows.
+func openDirectoryForSync(_ string) (syncDirectory, error) {
+	return noDirectorySync{}, nil
 }
+
+type noDirectorySync struct{}
+
+func (noDirectorySync) Sync() error  { return nil }
+func (noDirectorySync) Close() error { return nil }

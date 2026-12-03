@@ -59,7 +59,26 @@ func dumpUnencryptedData(conf *dumpUnencryptedDataConfig) error {
 	}
 
 	fmt.Printf("Minimum number of signatures: %d\n", keysFile.MinimumSignatures)
+	fmt.Print(mldsa44BackupNotice(keysFile, conf.NetParams().Name))
 	return nil
+}
+
+// mldsa44BackupNotice describes the extra data needed to restore an ML-DSA-44 multisig wallet.
+func mldsa44BackupNotice(keysFile *keys.File, network string) string {
+	if len(keysFile.ExtendedPublicKeys) < 2 || len(keysFile.MLDSA44Cosigners) == 0 {
+		return ""
+	}
+	signingMode := "Schnorr"
+	if keysFile.ECDSA {
+		signingMode = "ECDSA"
+	}
+	return fmt.Sprintf("\nUse the same network (%s) and secp256k1 signing mode (%s) when restoring this wallet.\n"+
+		"Restoring ML-DSA-44 multisig addresses requires public key hashes from every cosigner. "+
+		"Keep a trusted export covering every cosigner and every used index on both key chains.\n"+
+		"Create it with \"htnwallet %s --output <file>\". Refresh the export after growing or importing pools.\n"+
+		"Restore the saved hashes with \"htnwallet %s --input <file>\". "+
+		"An available mnemonic can regenerate its own cosigner's pool with \"htnwallet %s --count <n>\".\n",
+		network, signingMode, exportMLDSA44KeysSubCmd, importMLDSA44KeysSubCmd, generateMLDSA44KeysSubCmd)
 }
 
 func dumpImportedWallet(keysFile *keys.File, password string) error {
