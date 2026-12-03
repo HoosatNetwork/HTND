@@ -301,6 +301,13 @@ func TestShowAddressesDAGInfoDeadline(t *testing.T) {
 	if status.Code(err) != codes.DeadlineExceeded || result != nil {
 		t.Fatalf("listing with no node reply returned %v, %v", result, err)
 	}
+	// A loaded runner can reach both deadlines before the node reads the first query.
+	// Wait until it has; its reply stays withheld, so the next listing waits behind it.
+	select {
+	case <-node.firstRequest:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the node did not receive the first DAG-info query")
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 	result, err = s.ShowAddresses(ctx, &pb.ShowAddressesRequest{AddressType: pb.AddressType_ADDRESS_TYPE_MLDSA44})

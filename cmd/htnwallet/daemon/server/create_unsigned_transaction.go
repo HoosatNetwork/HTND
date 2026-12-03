@@ -19,6 +19,7 @@ import (
 	"github.com/pkg/errors"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 // TODO: Implement a better fee estimation mechanism
@@ -113,15 +114,15 @@ func (s *server) createUnsignedCompoundTransaction(ctx context.Context, address 
 		refreshed = true
 	}
 
-	selectedUTXOs, skipped, err := s.selectUTXOsForCompounding(fromAddresses, toAddress)
-	if err != nil && !refreshed {
+	selectedUTXOs, skipped, err := s.selectUTXOsForCompounding(ctx, fromAddresses, toAddress)
+	if err != nil && !refreshed && ctx.Err() == nil {
 		// The reused set may just have run out of coins this daemon has not already spent; only a
 		// fresh one can tell that apart from there being nothing left to compound.
 		err = s.refreshCompoundUTXOs(limit)
 		if err != nil {
 			return nil, err
 		}
-		selectedUTXOs, skipped, err = s.selectUTXOsForCompounding(fromAddresses, toAddress)
+		selectedUTXOs, skipped, err = s.selectUTXOsForCompounding(ctx, fromAddresses, toAddress)
 	}
 	if err != nil {
 		return nil, compoundErrorWithSkips(err, toAddress, skipped)
@@ -139,6 +140,10 @@ func (s *server) finishCompound(ctx context.Context, selectedUTXOs []*libhtnwall
 		return nil, compoundErrorWithSkips(err, toAddress, skipped)
 	}
 
+	// A canceled caller cannot receive the transaction, so record neither its destination nor its inputs.
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
 	if err := s.trackCompoundDestination(toAddress); err != nil {
 		return nil, compoundErrorWithSkips(err, toAddress, skipped)
 	}
@@ -317,8 +322,12 @@ retrySubset:
 	}
 }
 
-func (s *server) selectUTXOsForCompounding(fromAddresses []*walletAddress, toAddress util.Address) ([]*libhtnwallet.UTXO, int, error) {
-	dagInfo, err := s.getBlockDAGInfo(context.Background())
+func (s *server) selectUTXOsForCompounding(ctx context.Context, fromAddresses []*walletAddress, toAddress util.Address,
+) ([]*libhtnwallet.UTXO, int, error) {
+	// Bounded like GetBalance: the caller holds s.lock, and a canceled caller stops waiting.
+	dagInfoCtx, cancel := context.WithTimeout(ctx, maxAddressListingRPCTimeout)
+	defer cancel()
+	dagInfo, err := s.getBlockDAGInfo(dagInfoCtx)
 	if err != nil {
 		return nil, 0, errors.Wrap(err, "failed to get DAG info")
 	}
@@ -450,6 +459,12 @@ func (s *server) selectUTXOsForCompoundingAt(virtualDAAScore uint64, fromAddress
 		return nil, skipped, errors.New("need at least 2 UTXOs to compound")
 	}
 	fee := uint64(len(selectedUTXOs)) * feePerInput
+	// Like the builder, drop the last input while the coins cannot pay their flat fee.
+	for totalValue <= fee && len(selectedUTXOs) > 2 {
+		totalValue -= selectedUTXOs[len(selectedUTXOs)-1].UTXOEntry.Amount()
+		selectedUTXOs = selectedUTXOs[:len(selectedUTXOs)-1]
+		fee -= feePerInput
+	}
 	if totalValue <= fee {
 		return nil, skipped, errors.Errorf("not enough funds: total %d sompi < fee %d sompi", totalValue, fee)
 	}
@@ -648,6 +663,7 @@ func (s *server) buildSendWithCoins(toAddress util.Address, amount uint64, isSen
 		}
 
 		fee := feeFor(massWithoutChange)
+		automaticMLDSA44 := namedChange == nil && anyInputIsMLDSA44(selectedUTXOs)
 		if isSendAll {
 			if totalValue <= fee {
 				return nil, errors.Errorf("Insufficient funds for send all: %f available, while the fee is %f",
@@ -662,14 +678,13 @@ func (s *server) buildSendWithCoins(toAddress util.Address, amount uint64, isSen
 					"below the relay dust threshold", totalValue-fee, fee)
 			}
 			transaction.Tx.Outputs[0].Value = totalValue - fee
-			return finalizeSend(transaction, nil)
+			return s.finalizePaymentOnly(transaction, namedChange, namedChangePath, useExistingChangeAddress, automaticMLDSA44)
 		}
 
 		required = amount + fee
 		if totalValue < required {
 			continue
 		}
-		automaticMLDSA44 := namedChange == nil && anyInputIsMLDSA44(selectedUTXOs)
 		if totalValue == required {
 			return s.finalizePaymentOnly(transaction, namedChange, namedChangePath, useExistingChangeAddress, automaticMLDSA44)
 		}

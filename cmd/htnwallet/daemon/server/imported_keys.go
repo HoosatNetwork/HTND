@@ -156,12 +156,10 @@ func (s *server) showImportedWalletAddresses(request *pb.ShowAddressesRequest) (
 // importedWalletNewAddress is NewAddress for an imported wallet: its next receive address
 // (selectImportedWalletAddress). The caller holds s.lock.
 func (s *server) importedWalletNewAddress(request *pb.NewAddressRequest) (*pb.NewAddressResponse, error) {
-	p2pkAddress, walletAddr, err := s.selectImportedWalletAddress(libhtnwallet.ExternalKeychain)
+	_, walletAddr, err := s.selectImportedWalletAddress(libhtnwallet.ExternalKeychain)
 	if err != nil {
 		return nil, err
 	}
-	s.trackAddress(p2pkAddress.String(), walletAddr)
-
 	response := &pb.NewAddressResponse{}
 	for addressType, field := range map[libhtnwallet.SingleSigAddressType]*string{
 		libhtnwallet.SingleSigAddressTypeP2PK:  &response.P2PkAddress,
@@ -177,6 +175,10 @@ func (s *server) importedWalletNewAddress(request *pb.NewAddressRequest) (*pb.Ne
 			response.Address = address.String()
 		}
 	}
+	// Track every returned form, as NewAddress does for a derived wallet: GetBalance reads only s.addressSet.
+	s.trackAddress(response.P2PkAddress, walletAddr)
+	s.trackAddress(response.P2PkhAddress, walletAddr)
+	s.trackAddress(response.P2ShAddress, walletAddr)
 	return response, nil
 }
 

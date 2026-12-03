@@ -3,6 +3,8 @@ package server
 import (
 	"testing"
 
+	"github.com/HoosatNetwork/HTND/v2/cmd/htnwallet/libhtnwallet"
+	"github.com/HoosatNetwork/HTND/v2/cmd/htnwallet/libhtnwallet/serialization"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/model/externalapi"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/utils/subnetworks"
 	"github.com/HoosatNetwork/HTND/v2/domain/dagconfig"
@@ -93,5 +95,34 @@ func TestBuildCompoundTransactionShrinksToFit(t *testing.T) {
 		if fitting > targetCompoundInputs {
 			t.Errorf("%s: fitting count %d exceeds the selection ceiling %d", test.name, fitting, targetCompoundInputs)
 		}
+	}
+}
+
+// TestCompoundSelectionKeepsFundedPrefix: coins of 25,000, 1,000 and 1,000 sompi cannot pay the flat
+// fee of three inputs (30,000), but the first two pay that of two (20,000). Selection used to refuse
+// the whole set instead of dropping the last input, as the builder does.
+func TestCompoundSelectionKeepsFundedPrefix(t *testing.T) {
+	w := newSchnorrWallet(t)
+	source := &walletAddress{index: 1, keyChain: libhtnwallet.ExternalKeychain}
+	w.fund(t, same(source, 25_000, 1_000, 1_000)...)
+	destination := w.address(t, source)
+
+	selected, _, err := w.s.selectUTXOsForCompoundingAt(feeTestVirtualDAAScore, nil, destination)
+	if err != nil {
+		t.Fatalf("selectUTXOsForCompoundingAt: %+v", err)
+	}
+	if len(selected) != 2 {
+		t.Fatalf("selected %d coins, want 2", len(selected))
+	}
+	transaction, spent, err := w.s.buildCompoundTransactionWithinStandardMass(selected, destination)
+	if err != nil || len(spent) != 2 {
+		t.Fatalf("builder spent %d coins with error %v, want 2 coins", len(spent), err)
+	}
+	tx, err := serialization.DeserializePartiallySignedTransaction(transaction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := tx.Tx.Outputs[0].Value, uint64(26_000-2*feePerInput); got != want {
+		t.Errorf("compound pays %d sompi, want %d", got, want)
 	}
 }

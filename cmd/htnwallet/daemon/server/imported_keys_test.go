@@ -164,6 +164,12 @@ func TestImportedWalletHandsOutItsOwnAddresses(t *testing.T) {
 	if response.Address != receive1 || response.P2PkAddress != receive1 || response.P2PkhAddress == "" || response.P2ShAddress == "" {
 		t.Fatalf("NewAddress returned %+v, want the unused receive address %s", response, receive1)
 	}
+	// GetBalance reads s.addressSet, so every returned form must be tracked, not only P2PK.
+	for _, address := range []string{response.P2PkAddress, response.P2PkhAddress, response.P2ShAddress} {
+		if _, tracked := s.addressSet[address]; !tracked {
+			t.Fatalf("NewAddress returned %s but does not track it", address)
+		}
+	}
 	_, err = s.NewAddress(context.Background(), &pb.NewAddressRequest{})
 	if err == nil || !strings.Contains(err.Error(), "--num-addresses") {
 		t.Fatalf("NewAddress with every receive address in use: got %v", err)
@@ -198,13 +204,19 @@ func TestImportedWalletHandsOutItsOwnAddresses(t *testing.T) {
 		address:   s.addressSet[named.String()],
 	}}
 	s.txMassCalculator = txmass.NewCalculator(s.params.MassPerTxByte, s.params.MassPerScriptPubKeyByte, s.params.MassPerSigOp)
-	txs, err := s.buildSendTransaction(named, 500_000, false, []string{named.String()}, true, nil, feeTestVirtualDAAScore)
+	// Pay another address, so that swapped payment and change outputs cannot pass.
+	recipient, err := libhtnwallet.ImportedKeyAddress(s.params, importedKeys[0].ExtendedPublicKey,
+		libhtnwallet.SingleSigAddressTypeP2PKH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	txs, err := s.buildSendTransaction(recipient, 500_000, false, []string{named.String()}, true, nil, feeTestVirtualDAAScore)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sent := parseSent(t, &feeWallet{params: s.params}, [][]byte{txs.transaction}, nil)
-	if len(sent.outputs) != 2 || sent.outputs[1] != named.String() {
-		t.Fatalf("got %+v, want change to %s", sent, named)
+	if !slices.Equal(sent.outputs, []string{recipient.String(), named.String()}) {
+		t.Fatalf("got %+v, want payment to %s and change to %s", sent, recipient, named)
 	}
 
 	s, rawKeyAddress := newPrivateKeyWalletServer(t)

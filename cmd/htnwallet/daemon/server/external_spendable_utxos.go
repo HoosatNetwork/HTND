@@ -9,39 +9,41 @@ import (
 	"github.com/HoosatNetwork/HTND/v2/util"
 )
 
-func (s *server) GetExternalSpendableUTXOs(_ context.Context, request *pb.GetExternalSpendableUTXOsRequest) (*pb.GetExternalSpendableUTXOsResponse, error) {
-	s.lock.RLock()
-	defer s.lock.RUnlock()
-
+func (s *server) GetExternalSpendableUTXOs(ctx context.Context, request *pb.GetExternalSpendableUTXOsRequest) (*pb.GetExternalSpendableUTXOsResponse, error) {
 	address, err := util.DecodeAddress(request.Address, s.params.Prefix)
 	if err != nil {
 		return nil, err
 	}
+	// Wait for the shared DAG-info route before taking s.lock, as GetBalance does. A DAA score read before
+	// the coins only leaves out coins that matured in between.
+	dagInfoCtx, cancel := context.WithTimeout(ctx, maxAddressListingRPCTimeout)
+	defer cancel()
+	dagInfo, err := s.getBlockDAGInfo(dagInfoCtx)
+	if err != nil {
+		return nil, err
+	}
+
+	s.lock.RLock()
+	defer s.lock.RUnlock()
+
 	externalUTXOs, err := s.rpcClient.GetUTXOsByAddresses([]string{request.Address}, 0)
 	if err != nil {
 		return nil, err
 	}
-	selectedUTXOs, err := s.selectExternalSpendableUTXOs(externalUTXOs, address)
-	if err != nil {
-		return nil, err
-	}
+	selectedUTXOs := s.selectExternalSpendableUTXOs(externalUTXOs, address, dagInfo.VirtualDAAScore)
 	return &pb.GetExternalSpendableUTXOsResponse{
 		Entries: selectedUTXOs,
 	}, nil
 }
 
-func (s *server) selectExternalSpendableUTXOs(externalUTXOs *appmessage.GetUTXOsByAddressesResponseMessage, address util.Address) ([]*pb.UtxosByAddressesEntry, error) {
-	dagInfo, err := s.getBlockDAGInfo(context.Background())
-	if err != nil {
-		return nil, err
-	}
-
-	daaScore := dagInfo.VirtualDAAScore
+func (s *server) selectExternalSpendableUTXOs(externalUTXOs *appmessage.GetUTXOsByAddressesResponseMessage, address util.Address,
+	daaScore uint64,
+) []*pb.UtxosByAddressesEntry {
 	_, nativeMLDSA44 := address.(*util.AddressPublicKeyHashMLDSA44)
 	trackedAddress := s.addressSet[address.String()]
 	if (nativeMLDSA44 || (trackedAddress != nil && trackedAddress.mldsa44)) &&
 		!libhtnwallet.MLDSA44Active(s.params, daaScore) {
-		return nil, nil
+		return nil
 	}
 
 	maturity := s.coinbaseMaturity
@@ -56,7 +58,7 @@ func (s *server) selectExternalSpendableUTXOs(externalUTXOs *appmessage.GetUTXOs
 		selectedExternalUtxos = append(selectedExternalUtxos, libhtnwallet.AppMessageUTXOToHoosatwalletdUTXO(entry))
 	}
 
-	return selectedExternalUtxos, nil
+	return selectedExternalUtxos
 }
 
 // isExternalUTXOSpendable applies the wallet's age rule (isInputSafelyAged) to a coin of an address the

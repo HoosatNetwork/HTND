@@ -121,7 +121,7 @@ func TestGenerateMLDSA44ImplicitBudgetIncludesLocalPrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := runGenerateMLDSA44CLI(t, file.Path())
-	if err == nil || !strings.Contains(err.Error(), "default generation would derive 20500 hashes") {
+	if err == nil || !strings.Contains(err.Error(), "derive 20500 hashes in all") {
 		t.Fatalf("expected an explicit-count error including the local prefix, got %v", err)
 	}
 }

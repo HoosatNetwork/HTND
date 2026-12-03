@@ -51,7 +51,7 @@ func generateMLDSA44Keys(conf *generateMLDSA44KeysConfig) error {
 		if implicit {
 			existing, missing := mldsa44PoolGrowth(keysFile.MLDSA44, count)
 			// Growth also derives the stored hashes again to check them; the storage limit bounds that.
-			if err := checkImplicitMLDSA44Growth(count, existing+missing, missing); err != nil {
+			if err := checkImplicitMLDSA44Growth(count, existing+missing, missing, existing+missing, missing); err != nil {
 				return err
 			}
 		}
@@ -97,7 +97,7 @@ func generateMLDSA44Keys(conf *generateMLDSA44KeysConfig) error {
 			return nil
 		}
 		if implicit {
-			var stored, work uint64
+			var stored, added, work uint64
 			for _, pool := range keysFile.MLDSA44Cosigners {
 				existing, _ := mldsa44PoolGrowth(pool, 0)
 				stored += existing
@@ -105,9 +105,10 @@ func generateMLDSA44Keys(conf *generateMLDSA44KeysConfig) error {
 			for publicKey := range needed {
 				existing, missing := mldsa44PoolGrowth(keysFile.MLDSA44Cosigners[publicKey], count)
 				stored += missing
+				added += missing
 				work += existing + missing
 			}
-			if err := checkImplicitMLDSA44Growth(count, stored, work); err != nil {
+			if err := checkImplicitMLDSA44Growth(count, stored, added, work, work); err != nil {
 				return err
 			}
 		}
@@ -171,7 +172,9 @@ func mldsa44PoolGrowth(pool *keys.MLDSA44KeyPool, count uint32) (existing, missi
 	return receive + change, max(receive, target) - receive + max(change, target) - change
 }
 
-func checkImplicitMLDSA44Growth(count uint32, stored, work uint64) error {
+// checkImplicitMLDSA44Growth applies the default run's limits: work against the derivation limit and
+// stored against the storage limit. It reports added (new hashes) and derived (all hashes the run derives).
+func checkImplicitMLDSA44Growth(count uint32, stored, added, derived, work uint64) error {
 	const (
 		maxDerivations = 20_000
 		maxHashBytes   = 2 << 20
@@ -180,8 +183,8 @@ func checkImplicitMLDSA44Growth(count uint32, stored, work uint64) error {
 	)
 	estimatedBytes := stored * bytesPerHash
 	if work > maxDerivations || estimatedBytes > maxHashBytes {
-		return errors.Errorf("default generation would derive %d hashes and store about %d bytes of hashes; "+
-			"pass --count %d to request this explicitly or choose a smaller --count", work, estimatedBytes, count)
+		return errors.Errorf("default generation would add %d new hashes, derive %d hashes in all and store about %d bytes "+
+			"of hashes; pass --count %d to request this explicitly or choose a smaller --count", added, derived, estimatedBytes, count)
 	}
 	return nil
 }

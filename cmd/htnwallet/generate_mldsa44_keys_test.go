@@ -260,7 +260,7 @@ func TestGenerateMLDSA44ImplicitFileGrowthNeedsExplicitCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := runGenerateMLDSA44CLI(t, file.Path(), "--password", "wrong")
-	if err == nil || !strings.Contains(err.Error(), "derive 2 hashes") || !strings.Contains(err.Error(), "--count 502") {
+	if err == nil || !strings.Contains(err.Error(), "add 2 new hashes, derive 32502 hashes in all") || !strings.Contains(err.Error(), "--count 502") {
 		t.Fatalf("large resulting file must require an explicit count even for a short extension, got %v", err)
 	}
 }
@@ -323,7 +323,7 @@ func TestGenerateMLDSA44ImplicitWorkCountsOnlyNewHashes(t *testing.T) {
 	}
 	// The limits are checked before the password. Passing them leads to the wrong-password error.
 	err := runGenerateMLDSA44CLI(t, file.Path(), "--password", "wrong")
-	if err == nil || strings.Contains(err.Error(), "default generation would derive") {
+	if err == nil || strings.Contains(err.Error(), "default generation would") {
 		t.Fatalf("a 202-hash default extension of a 10,000-index pool must pass the limits, got %v", err)
 	}
 }

@@ -188,6 +188,49 @@ func TestDustSelfPaymentReservesDestination(t *testing.T) {
 	}
 }
 
+// TestSendAllSelfPaymentReservesDestination: a send-all to the next internal address must reserve
+// it, as a payment without change does, or the next send reuses it for change.
+func TestSendAllSelfPaymentReservesDestination(t *testing.T) {
+	w, receive, firstChange, _ := freshSendFixture(t, "")
+	secondChange := w.address(t, &walletAddress{index: 2, keyChain: libhtnwallet.InternalKeychain})
+	paymentScript, err := txscript.PayToAddrScript(firstChange)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := w.check(w.send(firstChange, 0, true, nil, false, nil))
+	if len(first.outputs) != 1 || !first.outputs[0].ScriptPublicKey.Equal(paymentScript) {
+		t.Fatal("want one output paying the next internal address")
+	}
+	assertInternalIndex(t, w, 1)
+	assertChangeTracked(t, w, firstChange, true)
+
+	second := w.check(w.send(receive, 500_000, false, nil, false, nil))
+	nextScript, err := txscript.PayToAddrScript(secondChange)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.outputs) != 2 || !second.outputs[1].ScriptPublicKey.Equal(nextScript) {
+		t.Error("next transaction did not use a fresh change address")
+	}
+	assertInternalIndex(t, w, 2)
+}
+
+// TestSendAllWithExhaustedChangeKeys: a send-all has no change, so it must not need a change key.
+func TestSendAllWithExhaustedChangeKeys(t *testing.T) {
+	previousLimit := scanIndexLimit
+	scanIndexLimit = 2 // Internal index 1 is the last one.
+	t.Cleanup(func() { scanIndexLimit = previousLimit })
+	w := newSchnorrWallet(t)
+	if err := w.s.keysFile.SetLastUsedInternalIndex(1); err != nil {
+		t.Fatal(err)
+	}
+	w.fund(t, same(&walletAddress{index: 1, keyChain: libhtnwallet.ExternalKeychain}, 1_000_000)...)
+	to := w.address(t, &walletAddress{index: 0, keyChain: libhtnwallet.ExternalKeychain})
+
+	wantOutputs(t, w.check(w.send(to, 0, true, nil, false, nil)), 990_000)
+	assertInternalIndex(t, w, 1)
+}
+
 func TestSendDirectoryOpenFailureDoesNotConsumeChange(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("directory permissions require Unix")

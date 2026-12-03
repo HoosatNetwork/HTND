@@ -281,6 +281,10 @@ func TestNamedChangePreservesSchnorrAddressForm(t *testing.T) {
 			if sent.mldsa44Inputs != 1 || sent.otherInputs != 1 || len(sent.outputs) != 2 || sent.outputs[1] != named.String() {
 				t.Fatalf("got %+v, want one input of each type with change to %s", sent, named)
 			}
+			// The index is reserved when the change is committed, not when it is prepared.
+			if err := w.s.commitChange(txs.change); err != nil {
+				t.Fatal(err)
+			}
 			if got := w.s.keysFile.LastUsedInternalIndex(); got != 0 {
 				t.Fatalf("index=%d, want 0", got)
 			}

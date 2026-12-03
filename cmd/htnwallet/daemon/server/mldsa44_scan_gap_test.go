@@ -28,6 +28,10 @@ func (lines scanGapLogLines) Write(p []byte) (int, error) {
 func (lines scanGapLogLines) Close() error { return nil }
 
 func TestMLDSA44ScanGapLogsStartupSeverityWithoutNode(t *testing.T) {
+	const (
+		missingCosignerNotice  = "The ML-DSA-44 keys of 1 of the wallet's 3 cosigners are missing"
+		unscannedReceiveNotice = "receive ML-DSA-44 addresses from index 3 on are not scanned (last used receive index 5)"
+	)
 	backend := logger.NewBackend()
 	lines := make(scanGapLogLines, 32)
 	if err := backend.AddLogWriter(lines, logger.LevelTrace); err != nil {
@@ -46,10 +50,11 @@ func TestMLDSA44ScanGapLogsStartupSeverityWithoutNode(t *testing.T) {
 		name  string
 		score uint64
 		level string
+		text  string
 	}{
-		{"active at startup", scanGapAfterActivation, "[WRN] HSWD:"},
-		{"inactive at startup", scanGapBeforeActivation, "[INF] HSWD:"},
-		{"later discovery", scanGapAfterActivation, "[INF] HSWD:"},
+		{"active at startup", scanGapAfterActivation, "[WRN] HSWD:", missingCosignerNotice},
+		{"inactive at startup", scanGapBeforeActivation, "[INF] HSWD:", missingCosignerNotice},
+		{"later discovery", scanGapAfterActivation, "[INF] HSWD:", unscannedReceiveNotice},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			var w *feeWallet
@@ -82,8 +87,8 @@ func TestMLDSA44ScanGapLogsStartupSeverityWithoutNode(t *testing.T) {
 				select {
 				case line := <-lines:
 					if strings.Contains(line, "end of scan gap test") {
-						if len(notices) != 1 || !strings.Contains(notices[0], scenario.level) {
-							t.Fatalf("want a single %s scan-gap notice, got %q", scenario.level, notices)
+						if len(notices) != 1 || !strings.Contains(notices[0], scenario.level+" "+scenario.text) {
+							t.Fatalf("want a single %s scan-gap notice %q, got %q", scenario.level, scenario.text, notices)
 						}
 						return
 					}
