@@ -133,6 +133,47 @@ func TestGetBalanceWaitsForDAGInfoOutsideWalletLock(t *testing.T) {
 	}
 }
 
+// A canceled listing's worker can keep the DAG-info route. NewAddress for an ML-DSA-44 address must wait for
+// the route before it takes the write lock, or every other request waits with it.
+func TestNewMLDSA44AddressWaitsForDAGInfoOutsideWalletLock(t *testing.T) {
+	s := newMLWallet(t, 1, 1).s
+	setAddressListingState(t, s, 1)
+	checkWaitsForDAGInfoOutsideWalletLock(t, s, func(ctx context.Context) error {
+		_, err := s.NewAddress(ctx, &pb.NewAddressRequest{AddressType: pb.AddressType_ADDRESS_TYPE_MLDSA44})
+		return err
+	})
+	if index := s.keysFile.LastUsedExternalIndex(); index != 1 {
+		t.Fatalf("a canceled NewAddress moved the last used index to %d", index)
+	}
+}
+
+// checkWaitsForDAGInfoOutsideWalletLock holds the DAG-info route as a canceled listing's worker would, runs
+// call, and checks that call waits for the route without s.lock and stops waiting when its caller cancels.
+func checkWaitsForDAGInfoOutsideWalletLock(t *testing.T, s *server, call func(ctx context.Context) error) {
+	t.Helper()
+	s.dagInfoRequests.init.Do(func() { s.dagInfoRequests.active = make(chan struct{}, 1) })
+	s.dagInfoRequests.active <- struct{}{}
+	defer func() { <-s.dagInfoRequests.active }()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- call(ctx) }()
+	waitUntilGoroutineIn(t, "(*server).getBlockDAGInfo")
+	if !s.lock.TryLock() {
+		t.Fatal("the request held the wallet lock while it waited for the DAG-info route")
+	}
+	s.lock.Unlock()
+	cancel()
+	select {
+	case err := <-done:
+		if status.Code(err) != codes.Canceled {
+			t.Fatalf("canceled request returned %v, want Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request kept waiting for the route after its caller canceled")
+	}
+}
+
 // waitUntilGoroutineIn waits until some goroutine's stack contains function.
 func waitUntilGoroutineIn(t *testing.T, function string) {
 	t.Helper()

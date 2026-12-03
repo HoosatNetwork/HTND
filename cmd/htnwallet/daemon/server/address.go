@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 
+	"github.com/HoosatNetwork/HTND/v2/app/appmessage"
 	"github.com/HoosatNetwork/HTND/v2/cmd/htnwallet/daemon/pb"
 	"github.com/HoosatNetwork/HTND/v2/cmd/htnwallet/libhtnwallet"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/utils/txscript"
@@ -163,16 +164,8 @@ func (s *server) walletAddressRedeemScript(wAddr *walletAddress) ([]byte, error)
 	return libhtnwallet.MLDSA44SingleSigRedeemScript(publicKeyHash)
 }
 
-// ensureMLDSA44Active refuses to hand out ML-DSA-44 addresses before the network accepts ML-DSA-44
+// checkMLDSA44Activation refuses to hand out ML-DSA-44 addresses before the network accepts ML-DSA-44
 // spends: coins sent to one earlier would sit unspendable until the activation block version.
-func (s *server) ensureMLDSA44Active() error {
-	dagInfo, err := s.getBlockDAGInfo(context.Background())
-	if err != nil {
-		return err
-	}
-	return s.checkMLDSA44Activation(dagInfo.VirtualDAAScore)
-}
-
 func (s *server) checkMLDSA44Activation(virtualDAAScore uint64) error {
 	if !libhtnwallet.MLDSA44Active(s.params, virtualDAAScore) {
 		return errors.Errorf("ML-DSA-44 is not active on %s yet: it activates at block version %d, "+
@@ -276,7 +269,17 @@ func (s *server) snapshotShownAddresses(request *pb.ShowAddressesRequest) (*pb.S
 	return &pb.ShowAddressesResponse{Address: addresses}, mldsa44Requested, nil
 }
 
-func (s *server) NewAddress(_ context.Context, request *pb.NewAddressRequest) (*pb.NewAddressResponse, error) {
+func (s *server) NewAddress(ctx context.Context, request *pb.NewAddressRequest) (*pb.NewAddressResponse, error) {
+	// Wait for the shared DAG-info route before taking s.lock, as GetBalance does, so other requests are
+	// not held behind it. Activation does not end, so an answer fetched before the lock still holds.
+	var dagInfo *appmessage.GetBlockDAGInfoResponseMessage
+	var dagInfoErr error
+	if _, ok := mldsa44AddressForm(request.GetAddressType()); ok {
+		dagInfoCtx, cancel := context.WithTimeout(ctx, maxAddressListingRPCTimeout)
+		defer cancel()
+		dagInfo, dagInfoErr = s.getBlockDAGInfo(dagInfoCtx)
+	}
+
 	s.lock.Lock()
 	defer s.lock.Unlock()
 
@@ -288,7 +291,10 @@ func (s *server) NewAddress(_ context.Context, request *pb.NewAddressRequest) (*
 		if s.keysFile.IsImported() {
 			return nil, errors.New("an imported wallet holds no ML-DSA-44 keys")
 		}
-		if err := s.ensureMLDSA44Active(); err != nil {
+		if dagInfoErr != nil {
+			return nil, dagInfoErr
+		}
+		if err := s.checkMLDSA44Activation(dagInfo.VirtualDAAScore); err != nil {
 			return nil, err
 		}
 		return s.newMLDSA44Address(form)
