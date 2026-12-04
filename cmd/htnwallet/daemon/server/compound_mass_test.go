@@ -107,7 +107,7 @@ func TestCompoundSelectionKeepsFundedPrefix(t *testing.T) {
 	w.fund(t, same(source, 25_000, 1_000, 1_000)...)
 	destination := w.address(t, source)
 
-	selected, _, err := w.s.selectUTXOsForCompoundingAt(feeTestVirtualDAAScore, nil, destination)
+	selected, _, err := w.s.selectUTXOsForCompoundingAt(feeTestVirtualDAAScore, nil, destination, nil)
 	if err != nil {
 		t.Fatalf("selectUTXOsForCompoundingAt: %+v", err)
 	}

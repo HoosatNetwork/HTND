@@ -210,7 +210,7 @@ func TestImportedWalletHandsOutItsOwnAddresses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	txs, err := s.buildSendTransaction(recipient, 500_000, false, []string{named.String()}, true, nil, feeTestVirtualDAAScore)
+	txs, err := s.buildSendTransaction(recipient, 500_000, false, []string{named.String()}, true, nil, feeTestVirtualDAAScore, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

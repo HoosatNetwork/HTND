@@ -93,6 +93,7 @@ func (m *CreateUnsignedTransactionsRequest) CloneVT() *CreateUnsignedTransaction
 	r.Amount = m.Amount
 	r.UseExistingChangeAddress = m.UseExistingChangeAddress
 	r.IsSendAll = m.IsSendAll
+	r.ExactFromAddresses = m.ExactFromAddresses
 	if rhs := m.From; rhs != nil {
 		tmpContainer := make([]string, len(rhs))
 		copy(tmpContainer, rhs)
@@ -150,6 +151,7 @@ func (m *CreateUnsignedCompoundTransactionRequest) CloneVT() *CreateUnsignedComp
 	r := new(CreateUnsignedCompoundTransactionRequest)
 	r.Address = m.Address
 	r.UseExistingChangeAddress = m.UseExistingChangeAddress
+	r.ExactFromAddresses = m.ExactFromAddresses
 	if rhs := m.From; rhs != nil {
 		tmpContainer := make([]string, len(rhs))
 		copy(tmpContainer, rhs)
@@ -786,6 +788,9 @@ func (this *CreateUnsignedTransactionsRequest) EqualVT(that *CreateUnsignedTrans
 	if p, q := this.Limit, that.Limit; (p == nil && q != nil) || (p != nil && (q == nil || *p != *q)) {
 		return false
 	}
+	if this.ExactFromAddresses != that.ExactFromAddresses {
+		return false
+	}
 	return string(this.unknownFields) == string(that.unknownFields)
 }
 
@@ -843,6 +848,9 @@ func (this *CreateUnsignedCompoundTransactionRequest) EqualVT(that *CreateUnsign
 		return false
 	}
 	if p, q := this.Limit, that.Limit; (p == nil && q != nil) || (p != nil && (q == nil || *p != *q)) {
+		return false
+	}
+	if this.ExactFromAddresses != that.ExactFromAddresses {
 		return false
 	}
 	return string(this.unknownFields) == string(that.unknownFields)
@@ -2118,6 +2126,16 @@ func (m *CreateUnsignedTransactionsRequest) MarshalToSizedBufferVT(dAtA []byte) 
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
 	}
+	if m.ExactFromAddresses {
+		i--
+		if m.ExactFromAddresses {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x40
+	}
 	if m.Limit != nil {
 		i -= len(*m.Limit)
 		copy(dAtA[i:], *m.Limit)
@@ -2247,6 +2265,16 @@ func (m *CreateUnsignedCompoundTransactionRequest) MarshalToSizedBufferVT(dAtA [
 	if m.unknownFields != nil {
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
+	}
+	if m.ExactFromAddresses {
+		i--
+		if m.ExactFromAddresses {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x28
 	}
 	if m.Limit != nil {
 		i -= len(*m.Limit)
@@ -3609,6 +3637,16 @@ func (m *CreateUnsignedTransactionsRequest) MarshalToSizedBufferVTStrict(dAtA []
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
 	}
+	if m.ExactFromAddresses {
+		i--
+		if m.ExactFromAddresses {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x40
+	}
 	if m.Limit != nil {
 		i -= len(*m.Limit)
 		copy(dAtA[i:], *m.Limit)
@@ -3738,6 +3776,16 @@ func (m *CreateUnsignedCompoundTransactionRequest) MarshalToSizedBufferVTStrict(
 	if m.unknownFields != nil {
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
+	}
+	if m.ExactFromAddresses {
+		i--
+		if m.ExactFromAddresses {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x28
 	}
 	if m.Limit != nil {
 		i -= len(*m.Limit)
@@ -5017,6 +5065,9 @@ func (m *CreateUnsignedTransactionsRequest) SizeVT() (n int) {
 		l = len(*m.Limit)
 		n += 1 + l + protohelpers.SizeOfVarint(uint64(l))
 	}
+	if m.ExactFromAddresses {
+		n += 2
+	}
 	n += len(m.unknownFields)
 	return n
 }
@@ -5059,6 +5110,9 @@ func (m *CreateUnsignedCompoundTransactionRequest) SizeVT() (n int) {
 	if m.Limit != nil {
 		l = len(*m.Limit)
 		n += 1 + l + protohelpers.SizeOfVarint(uint64(l))
+	}
+	if m.ExactFromAddresses {
+		n += 2
 	}
 	n += len(m.unknownFields)
 	return n
@@ -6006,6 +6060,26 @@ func (m *CreateUnsignedTransactionsRequest) UnmarshalVT(dAtA []byte) error {
 			s := string(dAtA[iNdEx:postIndex])
 			m.Limit = &s
 			iNdEx = postIndex
+		case 8:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ExactFromAddresses", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.ExactFromAddresses = bool(v != 0)
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
@@ -6257,6 +6331,26 @@ func (m *CreateUnsignedCompoundTransactionRequest) UnmarshalVT(dAtA []byte) erro
 			s := string(dAtA[iNdEx:postIndex])
 			m.Limit = &s
 			iNdEx = postIndex
+		case 5:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ExactFromAddresses", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.ExactFromAddresses = bool(v != 0)
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
@@ -9321,6 +9415,26 @@ func (m *CreateUnsignedTransactionsRequest) UnmarshalVTUnsafe(dAtA []byte) error
 			s := stringValue
 			m.Limit = &s
 			iNdEx = postIndex
+		case 8:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ExactFromAddresses", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.ExactFromAddresses = bool(v != 0)
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
@@ -9583,6 +9697,26 @@ func (m *CreateUnsignedCompoundTransactionRequest) UnmarshalVTUnsafe(dAtA []byte
 			s := stringValue
 			m.Limit = &s
 			iNdEx = postIndex
+		case 5:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ExactFromAddresses", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.ExactFromAddresses = bool(v != 0)
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
