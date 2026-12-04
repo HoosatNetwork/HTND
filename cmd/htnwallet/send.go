@@ -62,7 +62,7 @@ retry:
 			Limit:                    &conf.Limit,
 		})
 		if err != nil {
-			if utils.IsMLDSA44ChangeKeyUnavailable(err) {
+			if utils.IsMLDSA44ChangeKeyUnavailable(err) || utils.IsStandardMassExceeded(err) {
 				return err
 			}
 			if strings.Contains(err.Error(), "Insufficient funds for send") {
@@ -71,7 +71,7 @@ retry:
 				time.Sleep(retryDelay)
 				attempt--
 			} else {
-				fmt.Printf("Failed to create unsigned transactions after %d attempts: %s\n", attempt, err)
+				fmt.Printf("Failed to create unsigned transactions after %d attempts: %s\n", attempt+1, err)
 				time.Sleep(retryDelay)
 			}
 			continue retry

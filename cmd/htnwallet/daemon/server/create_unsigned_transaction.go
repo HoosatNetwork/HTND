@@ -50,8 +50,11 @@ func (s *server) CreateUnsignedTransactions(_ context.Context, request *pb.Creat
 
 	send, err := s.createUnsignedTransactions(request.Address, request.Amount, request.IsSendAll,
 		request.From, request.UseExistingChangeAddress, request.Payload, limit)
-	if _, ok := err.(changeKeyUnavailableError); ok {
+	switch err.(type) {
+	case changeKeyUnavailableError:
 		return nil, utils.MLDSA44ChangeKeyRPCError(err)
+	case standardMassError:
+		return nil, utils.StandardMassRPCError(err)
 	}
 	if err != nil {
 		return nil, err
