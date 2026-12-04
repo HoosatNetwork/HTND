@@ -90,6 +90,39 @@ func (p *MLDSA44KeyPool) PublicKeyHash(keychain uint8, index uint32) ([]byte, bo
 	return hashes[index], true
 }
 
+// OwnsAddressAt reports whether a single-sig wallet with this file's keys derives address at path, as the daemon
+// labels its coins ("m/<keychain>/<index>", keychain 0 or 1): in one of the three secp256k1 forms, or as an ML-DSA-44 address of
+// the key pool. It reads public data only and checks one path, so it also works for an index the keys file does
+// not record as used, such as receive index 0 or a change index after a restore.
+func (d *File) OwnsAddressAt(params *dagconfig.Params, path, address string) (bool, error) {
+	var keychain uint8
+	var index uint32
+	if _, err := fmt.Sscanf(path, "m/%d/%d", &keychain, &index); err != nil ||
+		path != fmt.Sprintf("m/%d/%d", keychain, index) || len(d.ExtendedPublicKeys) != 1 ||
+		(keychain != libhtnwallet.ExternalKeychain && keychain != libhtnwallet.InternalKeychain) {
+		return false, nil
+	}
+	candidates, err := libhtnwallet.WalletAddressesAtPath(params, d.ExtendedPublicKeys, d.MinimumSignatures, path, d.ECDSA)
+	if err != nil {
+		return false, err
+	}
+	if hash, ok := d.MLDSA44.PublicKeyHash(keychain, index); ok {
+		for _, form := range []func(*dagconfig.Params, []byte) (util.Address, error){libhtnwallet.MLDSA44Address, libhtnwallet.MLDSA44ScriptHashAddress} {
+			candidate, err := form(params, hash)
+			if err != nil {
+				return false, err
+			}
+			candidates = append(candidates, candidate)
+		}
+	}
+	for _, candidate := range candidates {
+		if candidate.String() == address {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // Size returns the number of indexes the pool covers on both key chains.
 func (p *MLDSA44KeyPool) Size() uint32 {
 	if p == nil {
