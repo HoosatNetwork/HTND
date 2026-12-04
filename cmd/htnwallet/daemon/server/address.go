@@ -289,7 +289,8 @@ func (s *server) NewAddress(ctx context.Context, request *pb.NewAddressRequest) 
 
 	if form, ok := mldsa44AddressForm(request.GetAddressType()); ok {
 		if s.keysFile.IsImported() {
-			return nil, errors.New("an imported wallet holds no ML-DSA-44 keys")
+			return nil, errors.New("an imported wallet holds no ML-DSA-44 keys: create a new wallet in a new file with " +
+				"`htnwallet create --keys-file <new-file>`, then send the coins from this wallet to one of its ML-DSA-44 addresses")
 		}
 		if dagInfoErr != nil {
 			return nil, dagInfoErr
