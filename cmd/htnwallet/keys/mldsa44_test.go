@@ -39,6 +39,17 @@ func TestMLDSA44CosignerKeyExchange(t *testing.T) {
 	bob := newTestFile(t, filepath.Join(dir, "bob.json"), 2)
 	bob.ExtendedPublicKeys = extendedPublicKeys
 	bob.MLDSA44Cosigners = map[string]*MLDSA44KeyPool{bobKey: bobPool}
+	// Each test file has one mnemonic; CosignerIndex says which key it backs.
+	for _, w := range []struct {
+		file *File
+		key  string
+	}{{alice, aliceKey}, {bob, bobKey}} {
+		index, err := libhtnwallet.MinimumCosignerIndex([]string{w.key}, extendedPublicKeys)
+		if err != nil {
+			t.Fatalf("MinimumCosignerIndex: %+v", err)
+		}
+		w.file.CosignerIndex = index
+	}
 
 	if _, err := alice.MLDSA44MultiSigPublicKeyHashes(libhtnwallet.ExternalKeychain, 1); err == nil {
 		t.Fatalf("resolved a multisig address before the other cosigner's keys were imported")

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"slices"
 
 	"github.com/pkg/errors"
 
@@ -41,10 +42,18 @@ func (d *File) ExportMLDSA44Cosigners(params *dagconfig.Params, path string) (in
 // ImportMLDSA44Cosigners reads an ML-DSA-44 cosigner key file written by ExportMLDSA44Cosigners and
 // adds the pools of this wallet's cosigners to it. A pool for a key that is not one of this wallet's
 // extended public keys is refused rather than skipped: it means the file belongs to another wallet.
-// It returns how many cosigner pools were added or replaced.
+// An import only adds cosigners' keys; this wallet's own keys come from its mnemonics
+// (generate-mldsa44-keys), so a copy of them in the file must agree with the stored pool on the
+// indexes both cover, and is otherwise ignored, including its extra indexes. Nothing is changed unless the whole file is accepted.
+// It returns how many cosigner pools were added or extended.
 func (d *File) ImportMLDSA44Cosigners(params *dagconfig.Params, path string) (int, error) {
 	if len(d.ExtendedPublicKeys) < 2 {
 		return 0, errors.New("ML-DSA-44 key import is for multisig wallets")
+	}
+	localKeys, localKeysKnown := d.KnownLocalCosignerKeys()
+	if !localKeysKnown {
+		return 0, errors.New("cannot tell which of this wallet's extended public keys belong to its own mnemonics, " +
+			"so ML-DSA-44 keys cannot be imported into it")
 	}
 	encoded, err := os.ReadFile(path)
 	if err != nil {
@@ -73,33 +82,46 @@ func (d *File) ImportMLDSA44Cosigners(params *dagconfig.Params, path string) (in
 		}
 	}
 
-	// A pool can only ever grow: the same cosigner's keys at the same indexes never change. So an
-	// imported pool must agree with what is already here on every index both cover, and the longer
-	// one is kept. That also keeps a stale copy of this wallet's own keys, in someone else's file,
-	// from shrinking them.
-	for extendedPublicKey, pool := range cosigners {
-		existing, ok := d.MLDSA44Cosigners[extendedPublicKey]
-		if !ok {
-			continue
+	// The same cosigner's keys at the same indexes never change. So an imported pool must agree with
+	// the stored one on every index both cover, and each key chain of another cosigner's pool keeps the
+	// longer of the two; neither chain ever shrinks. Pools of this wallet's own keys are never changed.
+	updates := make(map[string]*MLDSA44KeyPool, len(cosigners))
+	longer := func(a, b [][]byte) [][]byte {
+		if len(b) > len(a) {
+			return b
 		}
-		if !existing.agreesWith(pool) {
+		return a
+	}
+	for extendedPublicKey, pool := range cosigners {
+		existing := d.MLDSA44Cosigners[extendedPublicKey]
+		if existing != nil && !existing.agreesWith(pool) {
 			return 0, errors.Errorf("%s holds ML-DSA-44 keys for %s that differ from the ones this wallet already has",
 				path, extendedPublicKey)
+		}
+		if slices.Contains(localKeys, extendedPublicKey) {
+			continue
+		}
+		if existing == nil {
+			updates[extendedPublicKey] = pool
+			continue
+		}
+		merged := &MLDSA44KeyPool{
+			ExternalPublicKeyHashes: longer(existing.ExternalPublicKeyHashes, pool.ExternalPublicKeyHashes),
+			InternalPublicKeyHashes: longer(existing.InternalPublicKeyHashes, pool.InternalPublicKeyHashes),
+		}
+		if len(merged.ExternalPublicKeyHashes) != len(existing.ExternalPublicKeyHashes) ||
+			len(merged.InternalPublicKeyHashes) != len(existing.InternalPublicKeyHashes) {
+			updates[extendedPublicKey] = merged
 		}
 	}
 
 	if d.MLDSA44Cosigners == nil {
-		d.MLDSA44Cosigners = make(map[string]*MLDSA44KeyPool, len(cosigners))
+		d.MLDSA44Cosigners = make(map[string]*MLDSA44KeyPool, len(updates))
 	}
-	added := 0
-	for extendedPublicKey, pool := range cosigners {
-		if existing, ok := d.MLDSA44Cosigners[extendedPublicKey]; ok && existing.Size() >= pool.Size() {
-			continue
-		}
+	for extendedPublicKey, pool := range updates {
 		d.MLDSA44Cosigners[extendedPublicKey] = pool
-		added++
 	}
-	return added, nil
+	return len(updates), nil
 }
 
 // agreesWith reports whether p and other hold the same hash at every index of both key chains that
