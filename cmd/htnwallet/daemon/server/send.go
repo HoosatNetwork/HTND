@@ -23,7 +23,7 @@ func (s *server) Send(_ context.Context, request *pb.SendRequest) (*pb.SendRespo
 	}
 
 	send, err := s.createUnsignedTransactions(request.ToAddress, request.Amount, request.IsSendAll,
-		request.From, request.UseExistingChangeAddress, nil, limit)
+		request.From, request.UseExistingChangeAddress, nil, limit, nil)
 	if err != nil {
 		return nil, err
 	}

@@ -18,6 +18,8 @@ func main() {
 		err = autoCompound(config.(*autoCompoundConfig))
 	case sendSubCmd:
 		err = send(config.(*sendConfig))
+	case protectSubCmd:
+		err = protect(config.(*protectConfig))
 	case voteSubCmd:
 		err = vote(config.(*voteConfig))
 	case createUnsignedTransactionSubCmd:

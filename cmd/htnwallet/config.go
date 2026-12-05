@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"strconv"
 
 	"github.com/HoosatNetwork/HTND/v2/infrastructure/config"
 	"github.com/pkg/errors"
@@ -14,6 +15,7 @@ const (
 	balanceSubCmd                   = "balance"
 	utxosSubCmd                     = "utxos"
 	sendSubCmd                      = "send"
+	protectSubCmd                   = "protect"
 	autoCompoundSubCmd              = "auto-compound"
 	voteSubCmd                      = "vote"
 	sweepSubCmd                     = "sweep"
@@ -80,6 +82,15 @@ type sendConfig struct {
 	UseExistingChangeAddress bool     `long:"use-existing-change-address" short:"u" description:"Will use an existing change address (in case no change address was ever used, it will use a new one)"`
 	Verbose                  bool     `long:"show-serialized" short:"s" description:"Show a list of hex encoded sent transactions"`
 	Limit                    string   `long:"limit" short:"l" description:"Limit the number of UTXO to fetch before sending (default: 10,000), (0 equals no limit)"`
+	config.NetworkFlags
+}
+
+type protectConfig struct {
+	KeysFile      string `long:"keys-file" short:"f" description:"Keys file location (default: ~/.htnwallet/keys.json (*nix), %USERPROFILE%\\AppData\\Local\\Hoosatwallet\\key.json (Windows))"`
+	Password      string `long:"password" short:"p" description:"Wallet password"`
+	DaemonAddress string `long:"daemonaddress" short:"d" description:"Wallet daemon server to connect to"`
+	Yes           bool   `long:"yes" short:"y" description:"Assume yes to the move question"`
+	Limit         string `long:"limit" short:"l" description:"Limit the number of UTXO to fetch per address before building (default: 10,000), (0 uses the node's default limit)"`
 	config.NetworkFlags
 }
 
@@ -247,6 +258,22 @@ func parseCommandLine() (subCommand string, config any) {
 	_, _ = parser.AddCommand(sendSubCmd, "Sends a Hoosat transaction to a public address",
 		"Sends a Hoosat transaction to a public address", sendConf)
 
+	protectConf := &protectConfig{DaemonAddress: defaultListen}
+	_, _ = parser.AddCommand(protectSubCmd, "Moves HTN not yet protected by ML-DSA-44 to a new ML-DSA-44 address of the wallet",
+		"Shows the HTN on the wallet's Schnorr or ECDSA addresses, then, after you confirm (or with --yes), moves it to "+
+			"a new post-quantum ML-DSA-44 address of the same wallet, in as many transactions as needed, and reports what is "+
+			"left. HTN already on ML-DSA-44 addresses is never moved. Confirming covers the listed addresses, not "+
+			"only the amount shown: coins on them that become spendable, and payments that arrive on them, during the run "+
+			"can move too. Each "+
+			"transaction pays the wallet's normal fee. Each confirmed run uses a new ML-DSA-44 address. Requires ML-DSA-44 "+
+			"to be active on the network. Not for multisig, imported or watch-only wallets. Stop auto-compound first. It "+
+			"checks that the wallet daemon runs on this keys file, with the same signature type, by its addresses; these do "+
+			"not tell apart networks that share an address prefix (the testnets; mainnet and devnet), so start the daemon on "+
+			"the network given to protect. The daemon decides which network funds move on. On any network, each transaction "+
+			"pays only its fee and the new address this wallet's mnemonic was just shown to sign for, so the wrong network "+
+			"cannot send funds to anyone else. If interrupted after creating a transaction, its "+
+			"inputs may stay reserved until a refresh after 60 minutes, or a daemon restart.", protectConf)
+
 	voteConf := &voteConfig{DaemonAddress: defaultListen}
 	_, _ = parser.AddCommand(voteSubCmd, "Votes on a poll by sending HTN with vote payload",
 		"Votes on a poll by sending HTN with vote payload to the voting platform", voteConf)
@@ -379,6 +406,15 @@ func parseCommandLine() (subCommand string, config any) {
 			printErrorAndExit(err)
 		}
 		config = sendConf
+	case protectSubCmd:
+		combineNetworkFlags(&protectConf.NetworkFlags, &cfg.NetworkFlags)
+		if err := protectConf.ResolveNetwork(parser); err != nil {
+			printErrorAndExit(err)
+		}
+		if err := validateProtectLimit(protectConf.Limit); err != nil {
+			printErrorAndExit(err)
+		}
+		config = protectConf
 	case voteSubCmd:
 		combineNetworkFlags(&voteConf.NetworkFlags, &cfg.NetworkFlags)
 		err := voteConf.ResolveNetwork(parser)
@@ -515,6 +551,19 @@ func validateSendConfig(conf *sendConfig) error {
 		(conf.IsSendAll && conf.SendAmount != "") {
 
 		return errors.New("exactly one of '--send-amount' or '--send-all' must be specified")
+	}
+	return nil
+}
+
+// protect checks --limit before it starts, because a bad value would otherwise surface only from the
+// builders, after a receive address was taken. 10,000,000 is the node's own bound (GetUTXOsByAddresses).
+func validateProtectLimit(limit string) error {
+	if limit == "" {
+		return nil
+	}
+	value, err := strconv.ParseUint(limit, 10, 32)
+	if err != nil || value > 10_000_000 {
+		return errors.Errorf("invalid --limit %q: give a number of UTXOs from 0 (the node's default limit) to 10000000", limit)
 	}
 	return nil
 }

@@ -252,3 +252,17 @@ func TestMLDSA44SignRefusesForeignInput(t *testing.T) {
 		t.Fatalf("a foreign mnemonic signed an ML-DSA-44 input it does not own")
 	}
 }
+
+func TestMLDSA44CheckOwnership(t *testing.T) {
+	hashes, err := libhtnwallet.MLDSA44PublicKeyHashes(mldsa44TestMnemonic, libhtnwallet.ExternalKeychain, 0, 2, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := libhtnwallet.MLDSA44DerivationPath(libhtnwallet.ExternalKeychain, 0)
+	if err := libhtnwallet.MLDSA44CheckOwnership(mldsa44TestMnemonic, path, hashes[0]); err != nil {
+		t.Fatalf("own hash: %v", err)
+	}
+	if err := libhtnwallet.MLDSA44CheckOwnership(mldsa44TestMnemonic, path, hashes[1]); err == nil {
+		t.Fatal("accepted the next index's hash")
+	}
+}

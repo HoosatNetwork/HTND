@@ -273,7 +273,7 @@ func TestNamedChangePreservesSchnorrAddressForm(t *testing.T) {
 			w.s.addressSet[named.String()] = schnorr
 			w.s.addressSet[mlAddress.String()] = ml
 			txs, err := w.s.buildSendTransaction(w.address(t, schnorr), 600_000_000, false,
-				[]string{named.String(), mlAddress.String()}, true, nil, feeTestVirtualDAAScore)
+				[]string{named.String(), mlAddress.String()}, true, nil, feeTestVirtualDAAScore, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

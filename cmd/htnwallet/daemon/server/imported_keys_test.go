@@ -154,6 +154,13 @@ func TestImportedWalletHandsOutItsOwnAddresses(t *testing.T) {
 	receive0, receive1 := importedKeyP2PK(t, s, importedKeys[0]), importedKeyP2PK(t, s, importedKeys[1])
 	change0, change1 := importedKeyP2PK(t, s, importedKeys[2]), importedKeyP2PK(t, s, importedKeys[3])
 
+	// An imported wallet has no ML-DSA-44 keys; the refusal must tell the user what to do instead.
+	s.rpcClient = &dagInfoRPCClient{score: ^uint64(0)}
+	_, err := s.NewAddress(context.Background(), &pb.NewAddressRequest{AddressType: pb.AddressType_ADDRESS_TYPE_MLDSA44})
+	if err == nil || !strings.Contains(err.Error(), "`htnwallet create --keys-file <new-file>`, then send the coins from this wallet") {
+		t.Fatalf("ML-DSA-44 NewAddress on an imported wallet: got %v", err)
+	}
+
 	// receive0 already held coins.
 	s.addressSet[receive0] = s.importedAddresses[receive0]
 
@@ -210,7 +217,7 @@ func TestImportedWalletHandsOutItsOwnAddresses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	txs, err := s.buildSendTransaction(recipient, 500_000, false, []string{named.String()}, true, nil, feeTestVirtualDAAScore)
+	txs, err := s.buildSendTransaction(recipient, 500_000, false, []string{named.String()}, true, nil, feeTestVirtualDAAScore, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

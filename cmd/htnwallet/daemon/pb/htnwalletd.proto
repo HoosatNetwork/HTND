@@ -44,6 +44,10 @@ message CreateUnsignedTransactionsRequest {
   bool isSendAll = 5;
   bytes payload = 6;
   optional string limit = 7;
+  // Spend only coins whose script pays one of the from addresses itself. Without it, a from address
+  // selects every coin at its derivation path, which a key's P2PK, P2PKH and P2SH forms share.
+  // Older daemons ignore this field.
+  bool exactFromAddresses = 8;
 }
 
 message CreateUnsignedTransactionsResponse {
@@ -55,6 +59,10 @@ message CreateUnsignedCompoundTransactionRequest {
   repeated string from = 2;
   bool useExistingChangeAddress = 3;
   optional string limit = 4;
+  // Spend only coins whose script pays one of the from addresses itself. Without it, a from address
+  // selects every coin at its derivation path, which a key's P2PK, P2PKH and P2SH forms share.
+  // Older daemons ignore this field.
+  bool exactFromAddresses = 5;
 }
 
 message CreateUnsignedCompoundTransactionResponse {
