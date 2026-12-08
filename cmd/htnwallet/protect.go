@@ -523,6 +523,11 @@ func (r *protectRun) checkTransaction(unsigned []byte, target string, sources ma
 	if transaction.Tx.SubnetworkID != subnetworks.SubnetworkIDNative || transaction.Tx.Gas != 0 || len(transaction.Tx.Payload) != 0 {
 		return 0, 0, 0, errors.New("protect refused a transaction that is not a plain payment")
 	}
+	// Both builders return one output to the target and no lock time. An extra output would add mass, and so room
+	// under the fee cap, without changing the amounts. (The deserializer already requires one signed input per input.)
+	if len(transaction.Tx.Outputs) != 1 || transaction.Tx.LockTime != 0 {
+		return 0, 0, 0, errors.New("protect refused a transaction that is not a plain payment")
+	}
 	var inputValue, outputValue uint64
 	for i, input := range transaction.PartiallySignedInputs {
 		if libhtnwallet.IsMLDSA44Input(input) {
