@@ -21,6 +21,7 @@ import (
 	"github.com/HoosatNetwork/HTND/v2/cmd/htnwallet/utils"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/utils/consensushashing"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/utils/constants"
+	"github.com/HoosatNetwork/HTND/v2/domain/consensus/utils/subnetworks"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/utils/txscript"
 	"github.com/HoosatNetwork/HTND/v2/util"
 	"github.com/pkg/errors"
@@ -517,6 +518,10 @@ func (r *protectRun) checkTransaction(unsigned []byte, target string, sources ma
 	script, err := txscript.PayToAddrScript(address)
 	if err != nil {
 		return 0, 0, 0, err
+	}
+	// The user approved a plain payment: a data subnetwork, gas or payload would sign more than that.
+	if transaction.Tx.SubnetworkID != subnetworks.SubnetworkIDNative || transaction.Tx.Gas != 0 || len(transaction.Tx.Payload) != 0 {
+		return 0, 0, 0, errors.New("protect refused a transaction that is not a plain payment")
 	}
 	var inputValue, outputValue uint64
 	for i, input := range transaction.PartiallySignedInputs {

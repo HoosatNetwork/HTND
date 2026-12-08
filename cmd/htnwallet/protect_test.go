@@ -1344,7 +1344,7 @@ func TestProtectAmountIsExact(t *testing.T) {
 // signing: an input on an address the plan did not list (here another address of the same wallet), or a fee above
 // what the wallet daemon pays, is refused without signing or broadcasting.
 func TestProtectRefusesForeignInputsAndHighFees(t *testing.T) {
-	for _, kind := range []string{"unlisted source", "high fee", "standard-mass fee", "daemon fee", "pre-signed input", "zero threshold", "two keys", "other key"} {
+	for _, kind := range []string{"unlisted source", "high fee", "standard-mass fee", "daemon fee", "pre-signed input", "payload", "data subnetwork", "zero threshold", "two keys", "other key"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newProtectFixture(t)
 			switch kind {
@@ -1373,6 +1373,21 @@ func TestProtectRefusesForeignInputsAndHighFees(t *testing.T) {
 					t.Fatal(err)
 				}
 				f.d.compounds = [][]byte{presigned}
+			case "payload", "data subnetwork":
+				tx, err := serialization.DeserializePartiallySignedTransaction(f.unsigned(t, 1, nil, nil, nil))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if kind == "payload" {
+					tx.Tx.Payload = []byte(`{"a":1}`)
+				} else {
+					tx.Tx.SubnetworkID = externalapi.DomainSubnetworkID{2}
+				}
+				modified, err := serialization.SerializePartiallySignedTransaction(tx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.d.compounds = [][]byte{modified}
 			case "zero threshold", "two keys", "other key":
 				// Inputs the signer would leave unsigned by this wallet, which the node could still accept.
 				tx, err := serialization.DeserializePartiallySignedTransaction(f.unsigned(t, 1, nil, nil, nil))
@@ -1409,6 +1424,7 @@ func TestProtectRefusesForeignInputsAndHighFees(t *testing.T) {
 				t.Fatalf("unchecked transaction reached signing: %v, signs %d", err, signs)
 			}
 			want := map[string]string{"pre-signed input": "protect refused an input that is already signed",
+				"payload": "protect refused a transaction that is not a plain payment", "data subnetwork": "protect refused a transaction that is not a plain payment",
 				"zero threshold": "protect refused an input that is not single-signature", "two keys": "protect refused an input that is not single-signature",
 				"other key": "protect refused an input whose key this wallet does not derive at its path"}[kind]
 			if want != "" && err.Error() != want {
