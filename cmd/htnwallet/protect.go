@@ -13,6 +13,7 @@ import (
 
 	"github.com/HoosatNetwork/HTND/v2/cmd/htnwallet/daemon/client"
 	"github.com/HoosatNetwork/HTND/v2/cmd/htnwallet/daemon/pb"
+	"github.com/HoosatNetwork/HTND/v2/cmd/htnwallet/daemon/server"
 	"github.com/HoosatNetwork/HTND/v2/cmd/htnwallet/keys"
 	"github.com/HoosatNetwork/HTND/v2/cmd/htnwallet/libhtnwallet"
 	"github.com/HoosatNetwork/HTND/v2/cmd/htnwallet/libhtnwallet/bip32"
@@ -21,7 +22,6 @@ import (
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/utils/consensushashing"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/utils/constants"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/utils/txscript"
-	"github.com/HoosatNetwork/HTND/v2/domain/miningmanager/mempool"
 	"github.com/HoosatNetwork/HTND/v2/util"
 	"github.com/pkg/errors"
 )
@@ -502,10 +502,6 @@ func (r *protectRun) move(from []string, target string, sign func([]byte) ([]byt
 	}
 }
 
-// The wallet daemon pays 10,000 sompi per input, or the relay minimum for the transaction's mass if that is more
-// (daemon/server/create_unsigned_transaction.go). A standard transaction's mass is at most the standard limit.
-const protectFeePerInput = 10_000
-
 // Check the returned transaction as well as the request, without trusting the daemon: the mnemonic must never
 // sign a protected input, an input outside the addresses the plan listed, a payment to any address other than
 // the target whose ownership was just proved, or a fee above what the wallet daemon pays.
@@ -565,8 +561,12 @@ func (r *protectRun) checkTransaction(unsigned []byte, target string, sources ma
 	if outputValue == 0 || outputValue > inputValue {
 		return 0, 0, 0, errors.New("protect refused invalid transaction amounts")
 	}
-	maximumFee := max(protectFeePerInput*uint64(len(transaction.Tx.Inputs)),
-		mempool.MaximumStandardTransactionMass*uint64(mempool.DefaultConfig(r.conf.NetParams()).MinimumRelayTransactionFee)/1000)
+	// The daemon pays 10,000 sompi per input, or the relay minimum for this transaction's signed mass if that is
+	// more. The same calculation on the returned transaction gives the most it may pay.
+	maximumFee, err := server.PaymentFee(r.conf.NetParams(), r.keysFile.ECDSA, r.keysFile.MinimumSignatures, transaction)
+	if err != nil {
+		return 0, 0, 0, err
+	}
 	if inputValue-outputValue > maximumFee {
 		return 0, 0, 0, errors.Errorf("protect refused a fee of %s HTN, above the wallet daemon's %s HTN for this transaction",
 			protectAmount(inputValue-outputValue), protectAmount(maximumFee))

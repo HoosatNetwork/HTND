@@ -1344,7 +1344,7 @@ func TestProtectAmountIsExact(t *testing.T) {
 // signing: an input on an address the plan did not list (here another address of the same wallet), or a fee above
 // what the wallet daemon pays, is refused without signing or broadcasting.
 func TestProtectRefusesForeignInputsAndHighFees(t *testing.T) {
-	for _, kind := range []string{"unlisted source", "high fee", "daemon fee", "pre-signed input", "zero threshold", "two keys", "other key"} {
+	for _, kind := range []string{"unlisted source", "high fee", "standard-mass fee", "daemon fee", "pre-signed input", "zero threshold", "two keys", "other key"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newProtectFixture(t)
 			switch kind {
@@ -1355,9 +1355,12 @@ func TestProtectRefusesForeignInputsAndHighFees(t *testing.T) {
 				}
 				f.d.compounds = [][]byte{f.unsigned(t, 1, unlisted, nil, nil)}
 			case "high fee":
-				f.d.compounds = [][]byte{f.unsignedPaying(t, 1, nil, nil, nil, 99_999)} // a fee of 100_001 sompi for one input
-			case "daemon fee":
+				f.d.compounds = [][]byte{f.unsignedPaying(t, 1, nil, nil, nil, 189_999)} // 10_001 sompi for one P2PK input
+			case "standard-mass fee":
+				// The relay minimum for a standard-limit mass, far above what this transaction's own mass needs.
 				f.d.compounds = [][]byte{f.unsignedPaying(t, 1, nil, nil, nil, 100_000)}
+			case "daemon fee":
+				f.d.compounds = [][]byte{f.unsignedPaying(t, 1, nil, nil, nil, 190_000)}
 			case "pre-signed input":
 				// A daemon-supplied signature would leave the signer nothing to sign on this input.
 				tx, err := serialization.DeserializePartiallySignedTransaction(f.unsigned(t, 1, nil, nil, nil))
