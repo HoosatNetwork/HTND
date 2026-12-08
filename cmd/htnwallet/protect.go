@@ -555,11 +555,18 @@ func (r *protectRun) checkTransaction(unsigned []byte, target string, sources ma
 		if err != nil || source == nil || !sources[source.String()] {
 			return 0, 0, 0, errors.New("protect refused an input that is not on an address the plan listed")
 		}
+		// Amounts come from the daemon: refuse any that cannot be valid rather than let a sum wrap.
+		if input.PrevOutput.Value > constants.MaxSompi-inputValue {
+			return 0, 0, 0, errors.New("protect refused invalid transaction amounts")
+		}
 		inputValue += input.PrevOutput.Value
 	}
 	for _, output := range transaction.Tx.Outputs {
 		if !output.ScriptPublicKey.Equal(script) {
 			return 0, 0, 0, errors.New("protect refused an output that does not pay the verified target")
+		}
+		if output.Value > constants.MaxSompi-outputValue {
+			return 0, 0, 0, errors.New("protect refused invalid transaction amounts")
 		}
 		outputValue += output.Value
 	}
