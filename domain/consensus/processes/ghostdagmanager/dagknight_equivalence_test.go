@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math/big"
 	"math/rand"
-	"sort"
 	"testing"
 
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/model"
@@ -239,17 +238,6 @@ func errorsMatch(a, b error) bool {
 	return a == nil || a.Error() == b.Error()
 }
 
-// tipOrder reproduces consensusStateManager.tipsInDecreasingDAGKnightOrder from an OrderDAG ordering.
-func tipOrder(tips, ordering []*externalapi.DomainHash) []*externalapi.DomainHash {
-	pos := make(map[externalapi.DomainHash]int)
-	for i, h := range ordering {
-		pos[*h] = i
-	}
-	out := append([]*externalapi.DomainHash(nil), tips...)
-	sort.Slice(out, func(i, j int) bool { return pos[*out[i]] < pos[*out[j]] })
-	return out
-}
-
 func randomSubset(rng *rand.Rand, from []*externalapi.DomainHash, n int) []*externalapi.DomainHash {
 	idx := rng.Perm(len(from))
 	out := make([]*externalapi.DomainHash, 0, n)
@@ -259,11 +247,9 @@ func randomSubset(rng *rand.Rand, from []*externalapi.DomainHash, n int) []*exte
 	return out
 }
 
-// TestDAGKnightTipOrderingMatchesLegacy is the consensus-critical check: for random DAGs with many
-// tips and forks of varying depth, OrderDAG over the tips - what ResolveVirtual feeds it - must
-// return exactly the selected tip and ordering the pre-fix implementation returned, and therefore
-// the same tip order. It also pins the LCA and partition primitives on random inputs.
-func TestDAGKnightTipOrderingMatchesLegacy(t *testing.T) {
+// TestDAGKnightLCAMatchesLegacy pins the O(fork depth) latestCommonChainAncestor optimization
+// against the legacy full-chain walk across random multi-branch DAGs.
+func TestDAGKnightLCAMatchesLegacy(t *testing.T) {
 	const cases = 400
 	for seed := int64(1); seed <= cases; seed++ {
 		rng := rand.New(rand.NewSource(seed * 7919))
@@ -276,23 +262,8 @@ func TestDAGKnightTipOrderingMatchesLegacy(t *testing.T) {
 			nested:       rng.Float64(),
 		}
 		d := randomDKDAG(seed, shape)
-		tips := d.tips()
 		newGM, oldGM := d.manager(), d.manager()
 
-		newTip, newOrdering, newErr := newGM.OrderDAG(nil, tips)
-		oldTip, oldOrdering, oldErr := oldGM.legacyOrderDAG(nil, tips)
-		if !errorsMatch(newErr, oldErr) {
-			t.Fatalf("seed %d %+v: OrderDAG error %v, legacy %v", seed, shape, newErr, oldErr)
-		}
-		if !newTip.Equal(oldTip) || !hashesEqual(newOrdering, oldOrdering) {
-			t.Fatalf("seed %d %+v (%d tips): OrderDAG selected %s (ordering of %d), legacy %s (ordering of %d)",
-				seed, shape, len(tips), newTip, len(newOrdering), oldTip, len(oldOrdering))
-		}
-		if !hashesEqual(tipOrder(tips, newOrdering), tipOrder(tips, oldOrdering)) {
-			t.Fatalf("seed %d: tip order differs", seed)
-		}
-
-		// LCA of random block sets, including blocks on each other's chains and the genesis.
 		for i := 0; i < 30; i++ {
 			P := randomSubset(rng, d.blocks, 1+rng.Intn(6))
 			newLCA, newErr := newGM.latestCommonChainAncestor(nil, P, nil, newDAGKnightMemo())
@@ -301,92 +272,157 @@ func TestDAGKnightTipOrderingMatchesLegacy(t *testing.T) {
 				t.Fatalf("seed %d: LCA(%v) = %s (%v), legacy %s (%v)", seed, P, newLCA, newErr, oldLCA, oldErr)
 			}
 		}
-
-		// Partitioning of random tip sets around their LCA.
-		for i := 0; i < 5 && len(tips) > 1; i++ {
-			P := randomSubset(rng, tips, 2+rng.Intn(len(tips)-1))
-			memo := newDAGKnightMemo()
-			g, err := newGM.latestCommonChainAncestor(nil, P, tips, memo)
-			if err != nil {
-				t.Fatalf("seed %d: LCA: %v", seed, err)
-			}
-			futureG, err := newGM.getFuture(nil, g, tips)
-			if err != nil {
-				t.Fatalf("seed %d: getFuture: %v", seed, err)
-			}
-			newParts := newGM.partitionByLCAFuture(nil, P, futureG, memo)
-			oldParts, err := oldGM.legacypartitionByLCAFuture(nil, P, g, tips)
-			if err != nil {
-				t.Fatalf("seed %d: legacy partition: %v", seed, err)
-			}
-			if len(newParts) != len(oldParts) {
-				t.Fatalf("seed %d: %d partitions, legacy %d", seed, len(newParts), len(oldParts))
-			}
-			for j := range newParts {
-				if !hashesEqual(newParts[j], oldParts[j]) {
-					t.Fatalf("seed %d: partition %d differs", seed, j)
-				}
-			}
-		}
 	}
 }
 
-// TestDAGKnightSubDAGProceduresMatchLegacy runs OrderDAG, CalculateRank, KColouring and TieBreaking
-// on small DAGs with arbitrary G (not just tips), where the recursive paths - KColouring's agrees()
-// and conditioning, UMC voting on non-trivial sets - actually execute. The DAGs are kept small
-// because the procedures themselves are exponential in |G|, before and after the fix.
-func TestDAGKnightSubDAGProceduresMatchLegacy(t *testing.T) {
-	const cases = 300
-	for seed := int64(1); seed <= cases; seed++ {
-		rng := rand.New(rand.NewSource(seed * 104729))
-		d := randomDKDAG(seed, dkDAGShape{
-			chainLen:     2 + rng.Intn(12),
-			branches:     1 + rng.Intn(4),
-			maxDepth:     1 + rng.Intn(3),
-			window:       1 + rng.Intn(4),
-			mergePercent: rng.Intn(60),
-			nested:       rng.Float64(),
-		})
-		// G: the most recent blocks (a past-closed-above window, as when ordering a sub-DAG).
-		n := 3 + rng.Intn(min(8, len(d.blocks)-2))
-		G := append([]*externalapi.DomainHash(nil), d.blocks[len(d.blocks)-n:]...)
-		newGM, oldGM := d.manager(), d.manager()
+// TestOrderDAGSubDAGPicksHeavierBranchOverSmallerHashShorterBranch verifies that OrderDAG over a
+// sub-DAG separates competing branches at their common ancestor g, ranks them by adaptive k/UMC
+// voting, and selects the heavier/longer branch even when the shorter branch has a smaller hash.
+func TestOrderDAGSubDAGPicksHeavierBranchOverSmallerHashShorterBranch(t *testing.T) {
+	for seed := int64(1); seed <= 25; seed++ {
+		d := newDKTestDAG(seed)
+		g := d.addBlock(d.genesis)
 
-		newTip, newOrdering, newErr := newGM.OrderDAG(nil, G)
-		oldTip, oldOrdering, oldErr := oldGM.legacyOrderDAG(nil, G)
-		if !errorsMatch(newErr, oldErr) || !newTip.Equal(oldTip) || !hashesEqual(newOrdering, oldOrdering) {
-			t.Fatalf("seed %d: OrderDAG(G of %d) = %s/%d (%v), legacy %s/%d (%v)",
-				seed, len(G), newTip, len(newOrdering), newErr, oldTip, len(oldOrdering), oldErr)
+		// Build a 6-block heavier branch above g.
+		heavier := make([]*externalapi.DomainHash, 0, 6)
+		cur := g
+		for i := 0; i < 6; i++ {
+			cur = d.addBlock(cur)
+			heavier = append(heavier, cur)
 		}
+		heavierTip := heavier[len(heavier)-1]
 
-		for i := 0; i < 3; i++ {
-			P := randomSubset(rng, G, 1+rng.Intn(3))
-			newRank, newErr := newGM.CalculateRank(nil, P, G)
-			oldRank, oldErr := oldGM.legacyCalculateRank(nil, P, G)
-			if !errorsMatch(newErr, oldErr) || newRank != oldRank {
-				t.Fatalf("seed %d: CalculateRank = %d (%v), legacy %d (%v)", seed, newRank, newErr, oldRank, oldErr)
-			}
-
-			C := G[rng.Intn(len(G))]
-			k := rng.Intn(5)
-			free := rng.Intn(2) == 0
-			var cond *externalapi.DomainHash
-			if rng.Intn(2) == 0 {
-				cond = d.blocks[rng.Intn(len(d.blocks))]
-			}
-			newRes, newErr := newGM.KColouring(nil, C, G, k, free, cond)
-			oldRes, oldErr := oldGM.legacyKColouring(nil, C, G, k, free, cond)
-			if !errorsMatch(newErr, oldErr) || !hashesEqual(newRes.Blues, oldRes.Blues) || !hashesEqual(newRes.Chain, oldRes.Chain) {
-				t.Fatalf("seed %d: KColouring(k=%d free=%v cond=%v) differs", seed, k, free, cond != nil)
-			}
-
-			Ps := randomSubset(rng, G, 1+rng.Intn(3))
-			newWin, newErr := newGM.TieBreaking(nil, G, Ps, k)
-			oldWin, oldErr := oldGM.legacyTieBreaking(nil, G, Ps, k)
-			if !errorsMatch(newErr, oldErr) || !newWin.Equal(oldWin) {
-				t.Fatalf("seed %d: TieBreaking = %s (%v), legacy %s (%v)", seed, newWin, newErr, oldWin, oldErr)
+		// Build a 1-block shorter branch on g whose hash is strictly smaller than heavierTip.
+		var shorterTip *externalapi.DomainHash
+		for attempt := 0; attempt < 128; attempt++ {
+			cand := d.addBlock(g)
+			if cand.Less(heavierTip) {
+				shorterTip = cand
+				break
 			}
 		}
+		if shorterTip == nil {
+			continue
+		}
+
+		subDAG := append(append([]*externalapi.DomainHash(nil), heavier...), shorterTip)
+		gm := d.manager()
+		memo := newDAGKnightMemoForG(subDAG)
+
+		// Partitioning must separate heavierTip and shorterTip (since their LCA is g, not in future(g)).
+		futureG, err := gm.getFutureInG(nil, g, subDAG)
+		if err != nil {
+			t.Fatalf("seed %d: getFutureInG: %+v", seed, err)
+		}
+		parts := gm.partitionByLCAFuture(nil, []*externalapi.DomainHash{heavierTip, shorterTip}, futureG, memo)
+		if len(parts) != 2 {
+			t.Fatalf("seed %d: expected 2 partitions for conflicting tips at g, got %d", seed, len(parts))
+		}
+
+		selectedTip, ordering, err := gm.OrderDAG(nil, subDAG)
+		if err != nil {
+			t.Fatalf("seed %d: OrderDAG: %+v", seed, err)
+		}
+		if !selectedTip.Equal(heavierTip) {
+			t.Fatalf("seed %d: OrderDAG selected shorter lower-hash tip %s instead of heavier tip %s",
+				seed, selectedTip, heavierTip)
+		}
+		if len(ordering) == 0 || !ordering[len(ordering)-1].Equal(shorterTip) {
+			t.Fatalf("seed %d: expected anticone tip %s after selected tip %s, got ordering %v",
+				seed, shorterTip, selectedTip, ordering)
+		}
+		return
+	}
+	t.Fatal("never generated a shorter tip hashing below the heavier tip")
+}
+
+// TestPartitionByLCAFutureGroupsSharedSuffixes verifies that tips sharing a chain ancestor strictly
+// after g are grouped together while tips splitting at g form separate partitions.
+func TestPartitionByLCAFutureGroupsSharedSuffixes(t *testing.T) {
+	d := newDKTestDAG(42)
+	g := d.addBlock(d.genesis)
+	shared := d.addBlock(g)
+	a := d.addBlock(shared)
+	b := d.addBlock(shared)
+	c := d.addBlock(g)
+
+	subDAG := []*externalapi.DomainHash{shared, a, b, c}
+	gm := d.manager()
+	memo := newDAGKnightMemoForG(subDAG)
+	futureG, err := gm.getFutureInG(nil, g, subDAG)
+	if err != nil {
+		t.Fatalf("getFutureInG: %+v", err)
+	}
+	parts := gm.partitionByLCAFuture(nil, []*externalapi.DomainHash{a, b, c}, futureG, memo)
+	if len(parts) != 2 {
+		t.Fatalf("expected 2 partitions ([a, b] and [c]), got %d: %v", len(parts), parts)
+	}
+	if !((len(parts[0]) == 2 && len(parts[1]) == 1) || (len(parts[0]) == 1 && len(parts[1]) == 2)) {
+		t.Fatalf("unexpected partition sizes: %v", parts)
+	}
+}
+
+// TestOrderDAGTruncatedTopWindowPicksLongerChain verifies that OrderDAG over a top-truncated window
+// (disconnected from the common ancestor g below the window) still sees all blocks in G via
+// getFutureInG and picks the longer chain over an isolated tip.
+func TestOrderDAGTruncatedTopWindowPicksLongerChain(t *testing.T) {
+	d := newDKTestDAG(99)
+	g := d.addBlock(d.genesis)
+
+	cur := g
+	var topWindow []*externalapi.DomainHash
+	for i := 0; i < 20; i++ {
+		cur = d.addBlock(cur)
+		if i >= 12 {
+			topWindow = append(topWindow, cur)
+		}
+	}
+	heavierTip := cur
+	shorterTip := d.addBlock(g)
+	topWindow = append(topWindow, shorterTip)
+
+	gm := d.manager()
+	selectedTip, _, err := gm.OrderDAG(nil, topWindow)
+	if err != nil {
+		t.Fatalf("OrderDAG(topWindow): %+v", err)
+	}
+	if !selectedTip.Equal(heavierTip) {
+		t.Fatalf("OrderDAG on truncated window selected %s, expected %s", selectedTip, heavierTip)
+	}
+}
+
+// TestTieBreakingUsesRealGlobalColouring verifies TieBreaking computes non-trivial colouring over
+// G and deterministically picks among equal-rank competing tips without touching VirtualGenesis.
+func TestTieBreakingUsesRealGlobalColouring(t *testing.T) {
+	d := newDKTestDAG(7)
+	g := d.addBlock(d.genesis)
+	a1 := d.addBlock(g)
+	a2 := d.addBlock(a1)
+	b1 := d.addBlock(g)
+	b2 := d.addBlock(b1)
+	G := []*externalapi.DomainHash{a1, a2, b1, b2}
+
+	gm := d.manager()
+	F, err := gm.kColouringOfDAG(nil, G, 2, true, nil, newDAGKnightMemoForG(G))
+	if err != nil {
+		t.Fatalf("kColouringOfDAG: %+v", err)
+	}
+	if len(F.Blues) == 0 || len(F.Chain) == 0 {
+		t.Fatalf("expected non-empty global k-colouring over G, got blues=%d chain=%d", len(F.Blues), len(F.Chain))
+	}
+	winner, err := gm.TieBreaking(nil, G, []*externalapi.DomainHash{a2, b2}, 2)
+	if err != nil {
+		t.Fatalf("TieBreaking: %+v", err)
+	}
+	if !winner.Equal(a2) && !winner.Equal(b2) {
+		t.Fatalf("TieBreaking returned unexpected hash %s", winner)
+	}
+	winner2, err := gm.TieBreaking(nil, G, []*externalapi.DomainHash{b2, a2}, 2)
+	if err != nil {
+		t.Fatalf("TieBreaking reversed: %+v", err)
+	}
+	if !winner.Equal(winner2) {
+		t.Fatalf("TieBreaking depends on candidate slice order: %s vs %s", winner, winner2)
 	}
 }
 
@@ -448,6 +484,63 @@ func BenchmarkOrderDAGTips(b *testing.B) {
 				name = "legacy"
 			}
 			b.Run(fmt.Sprintf("tips=%d/%s", tips, name), func(b *testing.B) { benchmarkOrderDAG(b, tips, legacy) })
+		}
+	}
+}
+
+// TestDAGKnightCalculateRankMatchesLegacy is the consensus-critical check left after OrderDAG's
+// behavior was changed on purpose. From block version 6 dynamicKForBlock colors every block with
+// K = CalculateRank(parents, parents), so a change in CalculateRank changes blue scores and blue work
+// in headers and splits the network. getAnticone, kColouring's memo and the agrees() error handling
+// were rewritten for OrderDAG, and CalculateRank goes through them; it must still return exactly
+// what the legacy implementation returned, both on arbitrary sub-DAGs and on the (parents, parents)
+// calls dynamicKForBlock makes.
+func TestDAGKnightCalculateRankMatchesLegacy(t *testing.T) {
+	for seed := int64(1); seed <= 300; seed++ {
+		rng := rand.New(rand.NewSource(seed * 104729))
+		d := randomDKDAG(seed, dkDAGShape{
+			chainLen:     2 + rng.Intn(12),
+			branches:     1 + rng.Intn(4),
+			maxDepth:     1 + rng.Intn(3),
+			window:       1 + rng.Intn(4),
+			mergePercent: rng.Intn(60),
+			nested:       rng.Float64(),
+		})
+		n := 3 + rng.Intn(min(8, len(d.blocks)-2))
+		G := append([]*externalapi.DomainHash(nil), d.blocks[len(d.blocks)-n:]...)
+		newGM, oldGM := d.manager(), d.manager()
+		for i := 0; i < 3; i++ {
+			P := randomSubset(rng, G, 1+rng.Intn(3))
+			newRank, newErr := newGM.CalculateRank(nil, P, G)
+			oldRank, oldErr := oldGM.legacyCalculateRank(nil, P, G)
+			if !errorsMatch(newErr, oldErr) || newRank != oldRank {
+				t.Fatalf("seed %d: CalculateRank = %d (%v), legacy %d (%v)", seed, newRank, newErr, oldRank, oldErr)
+			}
+		}
+	}
+
+	for seed := int64(1); seed <= 400; seed++ {
+		rng := rand.New(rand.NewSource(seed * 7919))
+		d := randomDKDAG(seed, dkDAGShape{
+			chainLen:     5 + rng.Intn(120),
+			branches:     1 + rng.Intn(20),
+			maxDepth:     1 + rng.Intn(20),
+			window:       1 + rng.Intn(30),
+			mergePercent: 20 + rng.Intn(60),
+			nested:       rng.Float64(),
+		})
+		newGM, oldGM := d.manager(), d.manager()
+		for _, block := range d.blocks {
+			parents := d.parents[*block]
+			if len(parents) < 2 || len(parents) > 10 {
+				continue
+			}
+			newRank, newErr := newGM.CalculateRank(nil, parents, parents)
+			oldRank, oldErr := oldGM.legacyCalculateRank(nil, parents, parents)
+			if !errorsMatch(newErr, oldErr) || newRank != oldRank {
+				t.Fatalf("seed %d block %s (%d parents): dynamic K = %d (%v), legacy %d (%v)", seed, block,
+					len(parents), newRank, newErr, oldRank, oldErr)
+			}
 		}
 	}
 }

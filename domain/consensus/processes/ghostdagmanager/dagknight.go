@@ -78,7 +78,8 @@ func (gm *ghostdagManager) getTipsInG(stagingArea *model.StagingArea, G []*exter
 // Input: G - a block DAG represented as a set of block hashes
 // Output: The selected tip of G, and a total ordering over all blocks in G
 func (gm *ghostdagManager) OrderDAG(stagingArea *model.StagingArea, G []*externalapi.DomainHash) (*externalapi.DomainHash, []*externalapi.DomainHash, error) {
-	return gm.orderDAG(stagingArea, G, newDAGKnightMemo())
+	G = filterNil(G)
+	return gm.orderDAG(stagingArea, G, newDAGKnightMemoForG(G))
 }
 
 func (gm *ghostdagManager) orderDAG(stagingArea *model.StagingArea, G []*externalapi.DomainHash, memo *dagKnightMemo) (*externalapi.DomainHash, []*externalapi.DomainHash, error) {
@@ -89,6 +90,12 @@ func (gm *ghostdagManager) orderDAG(stagingArea *model.StagingArea, G []*externa
 	if len(G) == 0 {
 		genesis := model.VirtualGenesisBlockHash
 		return genesis, []*externalapi.DomainHash{genesis}, nil
+	}
+
+	if mask, ok := memo.maskFor(G); ok {
+		if cached, hit := memo.orderDAGMemo[mask]; hit {
+			return cached.selectedTip, cached.ordering, nil
+		}
 	}
 
 	// Step 3: Get the current tips of the DAG from consensus state
@@ -126,9 +133,8 @@ func (gm *ghostdagManager) orderDAG(stagingArea *model.StagingArea, G []*externa
 			return nil, nil, err
 		}
 
-		// future(g) is needed by both step 6b and step 6c. It is the same pure function of (g, G) in
-		// both, so it is computed once here instead of once in each.
-		futureG, err := gm.getFuture(stagingArea, g, G)
+		// future(g) ∩ G is needed by both step 6b and step 6c.
+		futureG, err := gm.getFutureInG(stagingArea, g, G)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -154,7 +160,13 @@ func (gm *ghostdagManager) orderDAG(stagingArea *model.StagingArea, G []*externa
 			}
 		}
 
-		// Step 6d: Among partitions with minimum rank, perform tie-breaking to select one partition
+		// Step 6d: If one partition strictly won by rank and actually narrowed P, recurse into it at the
+		// deeper LCA; otherwise break the tie among the minimum-rank partitions.
+		if len(minRankPartitions) == 1 && len(partitions) > 1 {
+			P = minRankPartitions[0]
+			continue
+		}
+
 		tieBreakPartitions := make([]*externalapi.DomainHash, 0)
 		for _, partition := range minRankPartitions {
 			tieBreakPartitions = append(tieBreakPartitions, partition...)
@@ -184,14 +196,39 @@ func (gm *ghostdagManager) orderDAG(stagingArea *model.StagingArea, G []*externa
 	}
 
 	// Sort anticone in hash-based bottom-up topological order
-	// The paper specifies a topological order; we use hash string comparison as a proxy
+	// The paper specifies a topological order; we use hash comparison as a proxy
 	sort.Slice(anticoneP, func(i, j int) bool {
 		return anticoneP[i].Less(anticoneP[j])
 	})
 
 	ordering = append(ordering, anticoneP...)
 
+	if mask, ok := memo.maskFor(G); ok {
+		memo.orderDAGMemo[mask] = orderDAGResult{
+			selectedTip: p,
+			ordering:    ordering,
+		}
+	}
+
 	return p, ordering, nil
+}
+
+const maxMemoizedSubDAGBlocks = 256
+
+type subDAGMask [4]uint64
+
+type orderDAGResult struct {
+	selectedTip *externalapi.DomainHash
+	ordering    []*externalapi.DomainHash
+}
+
+type kColouringKey struct {
+	mask       subDAGMask
+	c          externalapi.DomainHash
+	k          int
+	freeSearch bool
+	hasCond    bool
+	cond       externalapi.DomainHash
 }
 
 // dagKnightMemo memoizes pure lookups for the duration of ONE top-level DAGKnight call (OrderDAG,
@@ -199,18 +236,15 @@ func (gm *ghostdagManager) orderDAG(stagingArea *model.StagingArea, G []*externa
 //
 // Everything it holds is a function of immutable data read through a single staging area: a
 // block's selected parent never changes once its GHOSTDAG data exists, so neither does the latest
-// common chain ancestor of two blocks. The memo is never shared between calls, staging areas or
-// goroutines, which is what separates it from the process-global LRU caches that 78da7235d
-// removed: those outlived the staging area they were filled from, and the orderDAG/LCA caches were
-// keyed by a 128-bit FNV digest of the input set rather than the set itself. The partition cache
-// commit also swapped the pairwise-with-the-whole-group partitioning for a transitive union-find
-// whose groups came out of a Go map in random order, and truncated large inputs by blue score -
-// both of which changed the result, not just its cost. None of that is reintroduced here: keys are
-// the exact block hashes, results are identical to recomputing them, and the algorithm is
-// unchanged.
+// common chain ancestor of two blocks. Sub-DAG masks use exact bit positions in the top-level G
+// (up to maxMemoizedSubDAGBlocks), so keys are collision-free and results are identical to
+// recomputing them.
 type dagKnightMemo struct {
 	selectedParents map[externalapi.DomainHash]*externalapi.DomainHash
 	lcas            map[[2]externalapi.DomainHash]*externalapi.DomainHash
+	indexByHash     map[externalapi.DomainHash]int
+	kColouringMemo  map[kColouringKey]KColouringResult
+	orderDAGMemo    map[subDAGMask]orderDAGResult
 }
 
 func newDAGKnightMemo() *dagKnightMemo {
@@ -220,8 +254,51 @@ func newDAGKnightMemo() *dagKnightMemo {
 	}
 }
 
+func newDAGKnightMemoForG(G []*externalapi.DomainHash) *dagKnightMemo {
+	memo := newDAGKnightMemo()
+	if len(G) == 0 || len(G) > maxMemoizedSubDAGBlocks {
+		return memo
+	}
+	indexByHash := make(map[externalapi.DomainHash]int, len(G))
+	for _, h := range G {
+		if h == nil {
+			continue
+		}
+		if _, exists := indexByHash[*h]; !exists {
+			indexByHash[*h] = len(indexByHash)
+		}
+	}
+	if len(indexByHash) <= maxMemoizedSubDAGBlocks {
+		memo.indexByHash = indexByHash
+		memo.kColouringMemo = make(map[kColouringKey]KColouringResult)
+		memo.orderDAGMemo = make(map[subDAGMask]orderDAGResult)
+	}
+	return memo
+}
+
+func (m *dagKnightMemo) maskFor(G []*externalapi.DomainHash) (subDAGMask, bool) {
+	if m.indexByHash == nil {
+		return subDAGMask{}, false
+	}
+	var mask subDAGMask
+	for _, h := range G {
+		if h == nil {
+			continue
+		}
+		idx, ok := m.indexByHash[*h]
+		if !ok {
+			return subDAGMask{}, false
+		}
+		mask[idx>>6] |= 1 << (uint(idx) & 63)
+	}
+	return mask, true
+}
+
 // selectedParent returns the selected parent of block, reading its GHOSTDAG data at most once per memo.
 func (gm *ghostdagManager) selectedParent(stagingArea *model.StagingArea, block *externalapi.DomainHash, memo *dagKnightMemo) (*externalapi.DomainHash, error) {
+	if block == nil || block.Equal(model.VirtualGenesisBlockHash) {
+		return nil, nil
+	}
 	if selectedParent, ok := memo.selectedParents[*block]; ok {
 		return selectedParent, nil
 	}
@@ -289,8 +366,8 @@ func (gm *ghostdagManager) chainMeetingPoint(stagingArea *model.StagingArea, a, 
 	x, y := a, b
 	var lca *externalapi.DomainHash
 	for lca == nil {
-		xDone := x.Equal(model.VirtualGenesisBlockHash)
-		yDone := y.Equal(model.VirtualGenesisBlockHash)
+		xDone := x == nil || x.Equal(model.VirtualGenesisBlockHash)
+		yDone := y == nil || y.Equal(model.VirtualGenesisBlockHash)
 		if xDone && yDone {
 			// Both chains end at the virtual genesis marker, so the walk that reached it second
 			// has already returned it above. Kept only so this loop can never spin.
@@ -303,6 +380,9 @@ func (gm *ghostdagManager) chainMeetingPoint(stagingArea *model.StagingArea, a, 
 				return nil, err
 			}
 			x = next
+			if x == nil {
+				x = model.VirtualGenesisBlockHash
+			}
 			if _, ok := seenB[*x]; ok {
 				lca = x
 				break
@@ -315,6 +395,9 @@ func (gm *ghostdagManager) chainMeetingPoint(stagingArea *model.StagingArea, a, 
 				return nil, err
 			}
 			y = next
+			if y == nil {
+				y = model.VirtualGenesisBlockHash
+			}
 			if _, ok := seenA[*y]; ok {
 				lca = y
 				break
@@ -372,7 +455,7 @@ func (gm *ghostdagManager) partitionByLCAFuture(stagingArea *model.StagingArea, 
 	return partitions
 }
 
-// Helper: checks if two blocks agree after g
+// Helper: checks if two blocks agree after g (their LCA lies strictly in future(g)).
 func (gm *ghostdagManager) agreesOnFuture(stagingArea *model.StagingArea, A, B *externalapi.DomainHash, futureGSet map[externalapi.DomainHash]struct{}, memo *dagKnightMemo) bool {
 	// Get latest common chain ancestor
 	lca, err := gm.latestCommonChainAncestor(stagingArea, []*externalapi.DomainHash{A, B}, nil, memo)
@@ -380,10 +463,10 @@ func (gm *ghostdagManager) agreesOnFuture(stagingArea *model.StagingArea, A, B *
 		return false
 	}
 
-	// They agree w.r.t. future(g) if their LCA is NOT in future(g)
-	// (meaning the disagreement happened before or at g)
+	// They agree w.r.t. future(g) iff their LCA is strictly in future(g)
+	// (meaning they share at least one chain block after g).
 	_, inFutureG := futureGSet[*lca]
-	return !inFutureG
+	return inFutureG
 }
 
 // contains checks if slice contains the element
@@ -445,7 +528,7 @@ type KColouringResult struct {
 // Input: P - a set of blocks in G, G - a block DAG
 // Output: The rank of P in G, which is the smallest k where P has a winning k-colouring
 func (gm *ghostdagManager) CalculateRank(stagingArea *model.StagingArea, P, G []*externalapi.DomainHash) (int, error) {
-	return gm.calculateRank(stagingArea, P, G, newDAGKnightMemo())
+	return gm.calculateRank(stagingArea, P, G, newDAGKnightMemoForG(G))
 }
 
 func (gm *ghostdagManager) calculateRank(stagingArea *model.StagingArea, P, G []*externalapi.DomainHash, memo *dagKnightMemo) (int, error) {
@@ -567,7 +650,7 @@ func (gm *ghostdagManager) calculateRank(stagingArea *model.StagingArea, P, G []
 // Input: G - a block DAG, Ps - list of tips P1, ..., Pm with the same rank k
 // Output: The winning tip Pi among Ps
 func (gm *ghostdagManager) TieBreaking(stagingArea *model.StagingArea, G []*externalapi.DomainHash, Ps []*externalapi.DomainHash, k int) (*externalapi.DomainHash, error) {
-	return gm.tieBreaking(stagingArea, G, Ps, k, newDAGKnightMemo())
+	return gm.tieBreaking(stagingArea, G, Ps, k, newDAGKnightMemoForG(G))
 }
 
 func (gm *ghostdagManager) tieBreaking(stagingArea *model.StagingArea, G []*externalapi.DomainHash, Ps []*externalapi.DomainHash, k int, memo *dagKnightMemo) (*externalapi.DomainHash, error) {
@@ -579,12 +662,14 @@ func (gm *ghostdagManager) tieBreaking(stagingArea *model.StagingArea, G []*exte
 		return Ps[0], nil // trivial case
 	}
 
-	virtual := model.VirtualGenesisBlockHash
-	// Global k-colouring (ignore error for now – we handle empty below)
-	F, _ := gm.kColouring(stagingArea, virtual, G, k, true, nil, memo)
+	// Global k-colouring over G (from the tips of G, not VirtualGenesisBlockHash)
+	F, err := gm.kColouringOfDAG(stagingArea, G, k, true, nil, memo)
+	if err != nil {
+		return nil, err
+	}
 
 	// anticone_G(B) depends only on B and G, and G is fixed for this whole call, yet the loop below
-	// asks for it once per (Pi, kp, B). Compute each one once. Errors were already ignored here.
+	// asks for it once per (Pi, kp, B). Compute each one once.
 	anticones := make(map[externalapi.DomainHash][]*externalapi.DomainHash)
 	anticoneOf := func(B *externalapi.DomainHash) []*externalapi.DomainHash {
 		if anticone, ok := anticones[*B]; ok {
@@ -595,49 +680,157 @@ func (gm *ghostdagManager) tieBreaking(stagingArea *model.StagingArea, G []*exte
 		return anticone
 	}
 
+	startKp := max(1, k/2)
+	if k == 0 {
+		startKp = 0
+	}
+
 	bestIdx := 0
-	bestScore := "" // lexicographically smallest wins
+	var bestHasMaxB bool
+	var bestMaxB *externalapi.DomainHash
+	var bestPi *externalapi.DomainHash
 
 	for i, Pi := range Ps {
 		Ci := make(map[externalapi.DomainHash]struct{})
 
-		for kp := k / 2; kp <= k; kp++ {
-			res, _ := gm.kColouring(stagingArea, virtual, G, kp, false, Pi, memo)
+		for kp := startKp; kp <= k; kp++ {
+			res, err := gm.kColouringOfDAG(stagingArea, G, kp, false, Pi, memo)
+			if err != nil {
+				return nil, err
+			}
 			chain := res.Chain
 
 			for _, B := range F.Blues {
 				anticoneB := anticoneOf(B)
-				if len(intersect(anticoneB, chain)) >= kp {
+				overlap := len(intersect(anticoneB, chain))
+				if (kp == 0 && overlap > 0) || (kp > 0 && overlap >= kp) {
 					Ci[*B] = struct{}{}
 				}
 			}
 		}
 
-		// Handle empty Ci
-		var score string
-		if len(Ci) == 0 {
-			// No distinguishing blues → fall back to Pi hash only.
-			// This keeps the tie-breaker deterministic and stable.
-			score = Pi.String()
-		} else {
-			// max B in Ci by hash (as before)
-			var maxB *externalapi.DomainHash
+		hasMaxB := len(Ci) > 0
+		var maxB *externalapi.DomainHash
+		if hasMaxB {
 			for b := range Ci {
 				bb := b
 				if maxB == nil || maxB.Less(&bb) {
 					maxB = &bb
 				}
 			}
-			score = maxB.String() + Pi.String()
 		}
 
-		if score < bestScore || bestScore == "" {
-			bestScore = score
+		if tieBreakBetter(hasMaxB, maxB, Pi, bestHasMaxB, bestMaxB, bestPi) {
+			bestHasMaxB = hasMaxB
+			bestMaxB = maxB
+			bestPi = Pi
 			bestIdx = i
 		}
 	}
 
 	return Ps[bestIdx], nil
+}
+
+// tieBreakBetter reports whether candidate (hasMaxB, maxB, pi) outranks the current best in
+// Algorithm 4 tie-breaking: an empty Ci beats a non-empty Ci, then smaller maxB, then smaller Pi.
+func tieBreakBetter(hasMaxB bool, maxB, pi *externalapi.DomainHash,
+	bestHasMaxB bool, bestMaxB, bestPi *externalapi.DomainHash,
+) bool {
+	if bestPi == nil {
+		return true
+	}
+	if hasMaxB != bestHasMaxB {
+		return !hasMaxB
+	}
+	if hasMaxB && !maxB.Equal(bestMaxB) {
+		return maxB.Less(bestMaxB)
+	}
+	return pi.Less(bestPi)
+}
+
+// kColouringOfDAG computes the k-colouring over a DAG G as seen from a virtual top whose parents
+// are tips(G), so Algorithm 4 (TieBreaking) evaluates real blues and chains within G.
+func (gm *ghostdagManager) kColouringOfDAG(stagingArea *model.StagingArea, G []*externalapi.DomainHash, k int, freeSearch bool, conditioning *externalapi.DomainHash, memo *dagKnightMemo) (KColouringResult, error) {
+	G = filterNil(G)
+	if len(G) == 0 {
+		return KColouringResult{}, nil
+	}
+	tips := gm.getTipsInG(stagingArea, G)
+	if len(tips) == 0 {
+		return KColouringResult{}, nil
+	}
+
+	type parentResult struct {
+		blues []*externalapi.DomainHash
+		chain []*externalapi.DomainHash
+	}
+	parentResults := make(map[externalapi.DomainHash]parentResult, len(tips))
+	P := make([]*externalapi.DomainHash, 0, len(tips))
+
+	for _, B := range tips {
+		agrees := true
+		if !freeSearch && conditioning != nil {
+			var err error
+			agrees, err = gm.agrees(stagingArea, B, conditioning, nil, memo)
+			if err != nil {
+				return KColouringResult{}, err
+			}
+		}
+		if agrees || freeSearch {
+			pastB, err := gm.getPast(stagingArea, B, G)
+			if err != nil {
+				return KColouringResult{}, err
+			}
+			nextFreeSearch := freeSearch || !agrees
+			res, err := gm.kColouring(stagingArea, B, pastB, k, nextFreeSearch, conditioning, memo)
+			if err != nil {
+				return KColouringResult{}, err
+			}
+			parentResults[*B] = parentResult{blues: res.Blues, chain: res.Chain}
+			P = append(P, B)
+		}
+	}
+
+	if len(P) == 0 {
+		return KColouringResult{}, nil
+	}
+
+	Bmax := P[0]
+	maxBlues := len(parentResults[*Bmax].blues)
+	for _, b := range P[1:] {
+		if len(parentResults[*b].blues) > maxBlues || (len(parentResults[*b].blues) == maxBlues && Bmax.Less(b)) {
+			Bmax = b
+			maxBlues = len(parentResults[*b].blues)
+		}
+	}
+
+	bluesG := make([]*externalapi.DomainHash, 0, len(parentResults[*Bmax].blues)+1)
+	bluesG = append(bluesG, parentResults[*Bmax].blues...)
+	bluesG = append(bluesG, Bmax)
+
+	chainG := make([]*externalapi.DomainHash, 0, len(parentResults[*Bmax].chain)+1)
+	chainG = append(chainG, parentResults[*Bmax].chain...)
+	chainG = append(chainG, Bmax)
+
+	anticone, err := gm.getAnticone(stagingArea, Bmax, G)
+	if err != nil {
+		return KColouringResult{}, err
+	}
+	sort.Slice(anticone, func(i, j int) bool {
+		return anticone[i].Less(anticone[j])
+	})
+
+	for _, B := range anticone {
+		anticoneB, err := gm.getAnticone(stagingArea, B, G)
+		if err != nil {
+			return KColouringResult{}, err
+		}
+		if len(intersect(chainG, anticoneB)) <= k && len(intersect(bluesG, anticone)) < k {
+			bluesG = append(bluesG, B)
+		}
+	}
+
+	return KColouringResult{Blues: bluesG, Chain: chainG}, nil
 }
 
 // KColouring implements Algorithm 5: k-colouring algorithm from the DAGKnight paper
@@ -648,17 +841,45 @@ func (gm *ghostdagManager) tieBreaking(stagingArea *model.StagingArea, G []*exte
 //
 // Output: (Blues, Chain) where Blues is the k-colouring of past_G(C), Chain is the k-chain
 func (gm *ghostdagManager) KColouring(stagingArea *model.StagingArea, C *externalapi.DomainHash, G []*externalapi.DomainHash, k int, freeSearch bool, conditioning *externalapi.DomainHash) (KColouringResult, error) {
-	return gm.kColouring(stagingArea, C, G, k, freeSearch, conditioning, newDAGKnightMemo())
+	G = filterNil(G)
+	return gm.kColouring(stagingArea, C, G, k, freeSearch, conditioning, newDAGKnightMemoForG(G))
 }
 
 func (gm *ghostdagManager) kColouring(stagingArea *model.StagingArea, C *externalapi.DomainHash, G []*externalapi.DomainHash, k int, freeSearch bool, conditioning *externalapi.DomainHash, memo *dagKnightMemo) (KColouringResult, error) {
+	if C == nil || C.Equal(model.VirtualGenesisBlockHash) {
+		return KColouringResult{Blues: []*externalapi.DomainHash{}, Chain: []*externalapi.DomainHash{}}, nil
+	}
+
+	var cacheKey kColouringKey
+	var canCache bool
+	if mask, ok := memo.maskFor(G); ok {
+		cacheKey = kColouringKey{
+			mask:       mask,
+			c:          *C,
+			k:          k,
+			freeSearch: freeSearch,
+			hasCond:    conditioning != nil,
+		}
+		if conditioning != nil {
+			cacheKey.cond = *conditioning
+		}
+		canCache = true
+		if cached, hit := memo.kColouringMemo[cacheKey]; hit {
+			return cached, nil
+		}
+	}
+
 	// Step 1: Compute past_G(C)
 	pastC, err := gm.getPast(stagingArea, C, G)
 	if err != nil {
 		return KColouringResult{}, err
 	}
 	if len(pastC) == 0 {
-		return KColouringResult{Blues: []*externalapi.DomainHash{}, Chain: []*externalapi.DomainHash{}}, nil
+		res := KColouringResult{Blues: []*externalapi.DomainHash{}, Chain: []*externalapi.DomainHash{}}
+		if canCache {
+			memo.kColouringMemo[cacheKey] = res
+		}
+		return res, nil
 	}
 
 	// Step 2: Initialize P as the set of parents of C that satisfy the conditions
@@ -708,7 +929,11 @@ func (gm *ghostdagManager) kColouring(stagingArea *model.StagingArea, C *externa
 
 	// Step 3: If P is empty, return empty colouring
 	if len(P) == 0 {
-		return KColouringResult{Blues: []*externalapi.DomainHash{}, Chain: []*externalapi.DomainHash{}}, nil
+		res := KColouringResult{Blues: []*externalapi.DomainHash{}, Chain: []*externalapi.DomainHash{}}
+		if canCache {
+			memo.kColouringMemo[cacheKey] = res
+		}
+		return res, nil
 	}
 
 	// Step 4: Find Bmax = argmax_{B∈P} |blues_B|, break ties by largest hash
@@ -722,8 +947,13 @@ func (gm *ghostdagManager) kColouring(stagingArea *model.StagingArea, C *externa
 	}
 
 	// Step 5: Initialize blues_G = blues_{Bmax} ∪ {Bmax}, chain_G = chain_{Bmax} ∪ {Bmax}
-	bluesG := append(parentResults[*Bmax].blues, Bmax)
-	chainG := append(parentResults[*Bmax].chain, Bmax)
+	bluesG := make([]*externalapi.DomainHash, 0, len(parentResults[*Bmax].blues)+1)
+	bluesG = append(bluesG, parentResults[*Bmax].blues...)
+	bluesG = append(bluesG, Bmax)
+
+	chainG := make([]*externalapi.DomainHash, 0, len(parentResults[*Bmax].chain)+1)
+	chainG = append(chainG, parentResults[*Bmax].chain...)
+	chainG = append(chainG, Bmax)
 
 	// Step 6: Compute anticone of Bmax in G
 	anticone, err := gm.getAnticone(stagingArea, Bmax, G)
@@ -757,7 +987,11 @@ func (gm *ghostdagManager) kColouring(stagingArea *model.StagingArea, C *externa
 	}
 
 	// Step 9: Return (blues_G, chain_G)
-	return KColouringResult{Blues: bluesG, Chain: chainG}, nil
+	res := KColouringResult{Blues: bluesG, Chain: chainG}
+	if canCache {
+		memo.kColouringMemo[cacheKey] = res
+	}
+	return res, nil
 }
 
 // UMCVoting implements Algorithm 6: UMC cascade voting procedure from the DAGKnight paper
@@ -805,6 +1039,30 @@ func (gm *ghostdagManager) UMCVoting(stagingArea *model.StagingArea, G, U []*ext
 	}
 	gm.umcVotingCache.Add(&key, result)
 	return result, nil
+}
+
+// getFutureInG returns all blocks in G that lie strictly in future(block), including blocks in a
+// top-windowed G whose path from block passes through ancestors outside G.
+func (gm *ghostdagManager) getFutureInG(stagingArea *model.StagingArea, block *externalapi.DomainHash, G []*externalapi.DomainHash) ([]*externalapi.DomainHash, error) {
+	if block == nil || block.Equal(model.VirtualGenesisBlockHash) {
+		result := make([]*externalapi.DomainHash, len(G))
+		copy(result, G)
+		return result, nil
+	}
+	future := make([]*externalapi.DomainHash, 0, len(G))
+	for _, g := range G {
+		if g == nil || g.Equal(block) {
+			continue
+		}
+		isDescendant, err := gm.dagTopologyManager.IsAncestorOf(stagingArea, block, g)
+		if err != nil {
+			return nil, err
+		}
+		if isDescendant {
+			future = append(future, g)
+		}
+	}
+	return future, nil
 }
 
 // getFuture returns all blocks in the future of the given block (all descendants) within G.
@@ -866,8 +1124,11 @@ func (gm *ghostdagManager) agrees(stagingArea *model.StagingArea, B, C *external
 		}
 	}
 
-	gdB, _ := gm.ghostdagDataStore.Get(gm.databaseContext, stagingArea, B, false)
-	gdC, _ := gm.ghostdagDataStore.Get(gm.databaseContext, stagingArea, C, false)
+	gdB, errB := gm.ghostdagDataStore.Get(gm.databaseContext, stagingArea, B, false)
+	gdC, errC := gm.ghostdagDataStore.Get(gm.databaseContext, stagingArea, C, false)
+	if errB != nil || errC != nil || gdB == nil || gdC == nil {
+		return false, nil
+	}
 
 	// Core of Def 3: LCA should be chain-descendant (no split after relevant point)
 	return gdB.SelectedParent().Equal(gdC.SelectedParent()) || lca.Equal(gdB.SelectedParent()) || lca.Equal(gdC.SelectedParent()), nil
@@ -922,12 +1183,28 @@ func (gm *ghostdagManager) getPast(stagingArea *model.StagingArea, block *extern
 	return past, nil
 }
 
-// getAnticone returns blocks in G that are in anticone of block
-// Used in KColouring and TieBreaking for anticone computations.
+// getAnticone returns blocks in G that are in the anticone of block (strictly restricted to G).
+// Used in OrderDAG, KColouring, and TieBreaking for anticone computations.
 func (gm *ghostdagManager) getAnticone(stagingArea *model.StagingArea, block *externalapi.DomainHash, G []*externalapi.DomainHash) ([]*externalapi.DomainHash, error) {
-	result, err := gm.dagTraversalManager.AnticoneFromBlocks(stagingArea, G, block, 0)
-	if err != nil {
-		return nil, err
+	anticone := make([]*externalapi.DomainHash, 0)
+	for _, candidate := range G {
+		if candidate == nil || candidate.Equal(block) {
+			continue
+		}
+		candidateIsAncestor, err := gm.dagTopologyManager.IsAncestorOf(stagingArea, candidate, block)
+		if err != nil {
+			return nil, err
+		}
+		if candidateIsAncestor {
+			continue
+		}
+		blockIsAncestor, err := gm.dagTopologyManager.IsAncestorOf(stagingArea, block, candidate)
+		if err != nil {
+			return nil, err
+		}
+		if !blockIsAncestor {
+			anticone = append(anticone, candidate)
+		}
 	}
-	return result, nil
+	return anticone, nil
 }

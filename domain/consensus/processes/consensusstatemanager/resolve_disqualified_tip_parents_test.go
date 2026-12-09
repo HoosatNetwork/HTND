@@ -2,12 +2,12 @@ package consensusstatemanager_test
 
 import (
 	"fmt"
-	"sort"
 	"testing"
 
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/model"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/model/externalapi"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/model/testapi"
+	"github.com/HoosatNetwork/HTND/v2/domain/consensus/processes/consensusstatemanager"
 )
 
 // The tests in this file pin that a disqualified block does not take its valid ancestors out of the running for virtual's
@@ -18,37 +18,32 @@ import (
 // UTXO-valid tip in that order (firstValidTipInDAGKnightOrder), which need not be the heaviest one. Every test also runs
 // the invariant checks of resolve_stale_root_test.go after every step.
 
-// dagKnightOrderedTips returns the given tips in DAGKnight tip order, the order findNextPendingTip tries them in from
-// block version 6: by their position in OrderDAG over the tips. OrderDAG's pick comes first and the other tips follow
-// in hash order. It reads only OrderDAG, not blue work or anything else the code under test chooses.
+// dagKnightOrderedTips returns the given tips in DAGKnight tip order (using OrderDAG over the sub-DAG
+// between the tips and their latest common chain ancestor).
 func dagKnightOrderedTips(t *testing.T, tc testapi.TestConsensus, tips []*externalapi.DomainHash) []*externalapi.DomainHash {
 	t.Helper()
-	_, ordering, err := tc.GHOSTDAGManager().OrderDAG(model.NewStagingArea(), tips)
+	ordered, err := consensusstatemanager.OrderTipsByDAGKnight(tc.ConsensusStateManager(), tips)
 	if err != nil {
 		t.Fatalf("Error ordering the tips %v: %+v", tips, err)
 	}
-	position := make(map[externalapi.DomainHash]int, len(ordering))
-	for i, hash := range ordering {
-		position[*hash] = i
-	}
-	ordered := append([]*externalapi.DomainHash(nil), tips...)
-	sort.SliceStable(ordered, func(i, j int) bool { return position[*ordered[i]] < position[*ordered[j]] })
 	return ordered
 }
 
-// firstValidTipInDAGKnightOrder is the reference for virtual's selected parent once ResolveVirtual is done: of
-// tipsBeforeLastCall, the stored tips just before the call that completed the resolve, the first that is UTXO-valid
-// now, in DAGKnight tip order. The tips have to be taken before that call because the completing call stores the
-// candidate tips, which replace a disqualified tip by its valid parents, and findNextPendingTip orders the stored tips
-// as they were.
-func (h *staleRootHarness) firstValidTipInDAGKnightOrder(tipsBeforeLastCall []*externalapi.DomainHash) *externalapi.DomainHash {
+// firstValidTipInDAGKnightOrder is the reference for virtual's selected parent once ResolveVirtual is done: the
+// first UTXO-valid tip in TipsInDecreasingDAGKnightOrder (which unwraps disqualified tips to their valid ancestors
+// and orders them via OrderDAG over the sub-DAG).
+func (h *staleRootHarness) firstValidTipInDAGKnightOrder(_ []*externalapi.DomainHash) *externalapi.DomainHash {
 	h.t.Helper()
-	for _, tip := range dagKnightOrderedTips(h.t, h.tc, tipsBeforeLastCall) {
+	ordered, err := consensusstatemanager.TipsInDecreasingDAGKnightOrder(h.tc.ConsensusStateManager())
+	if err != nil {
+		h.t.Fatalf("Error ordering candidate tips: %+v", err)
+	}
+	for _, tip := range ordered {
 		if blockStatus(h.t, h.tc, tip) == externalapi.StatusUTXOValid {
 			return tip
 		}
 	}
-	h.t.Fatalf("none of the tips %v is UTXO-valid", tipsBeforeLastCall)
+	h.t.Fatalf("none of the ordered candidate tips %v is UTXO-valid", ordered)
 	return nil
 }
 

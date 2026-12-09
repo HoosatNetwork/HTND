@@ -20,3 +20,13 @@ func SetReverseUTXODiffsInterruptHook(hook func(committedDiffs int) error) (rest
 func RestorePastUTXO(csm testapi.TestConsensusStateManager, blockHash *externalapi.DomainHash) (externalapi.UTXODiff, error) {
 	return csm.(*testConsensusStateManager).restorePastUTXO(model.NewStagingArea(), blockHash)
 }
+
+// TipsInDecreasingDAGKnightOrder returns the current candidate tips ordered by DAGKnight OrderDAG over their sub-DAG.
+func TipsInDecreasingDAGKnightOrder(csm testapi.TestConsensusStateManager) ([]*externalapi.DomainHash, error) {
+	return csm.(*testConsensusStateManager).tipsInDecreasingDAGKnightOrder(model.NewStagingArea())
+}
+
+// OrderTipsByDAGKnight orders the provided tips using DAGKnight OrderDAG over their sub-DAG.
+func OrderTipsByDAGKnight(csm testapi.TestConsensusStateManager, tips []*externalapi.DomainHash) ([]*externalapi.DomainHash, error) {
+	return csm.(*testConsensusStateManager).orderTipsByDAGKnight(model.NewStagingArea(), tips)
+}
