@@ -382,9 +382,10 @@ var mainnetPruningPointCheckpoint = &Checkpoint{
 // testnetHardForkGates schedules the gated rules on testnet and the other test networks. It may run
 // ahead of mainnetHardForkGates to exercise a rule before it is scheduled on mainnet.
 //
-// ValidateIBDPruningListVersion is unscheduled: the old ArePruningPointsInValidChain failed every
-// headers-proof IBD, so it could not ride version 12 with ValidateIBDPruningPointVersion. Schedule
-// it no earlier than HeaderPruningPointVersion.
+// ValidateIBDPruningListVersion is scheduled at version 10, together with HeaderPruningPointVersion
+// and as on mainnet. It must not activate earlier than HeaderPruningPointVersion: the old
+// ArePruningPointsInValidChain failed every headers-proof IBD, which is also why it did not ride
+// version 12 with ValidateIBDPruningPointVersion.
 var testnetHardForkGates = HardForkGates{
 	StrictUTXOCommitmentVersion:    10,
 	StrictMinersViewFieldsVersion:  10,

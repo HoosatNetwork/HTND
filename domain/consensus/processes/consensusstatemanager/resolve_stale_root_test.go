@@ -370,8 +370,8 @@ func (h *staleRootHarness) check(step string) {
 // processing point virtual's selected parent. Before the fix the next ResolveVirtual moved virtual onto B's tip, whose
 // diff was relative to A, not to virtual; B's diff was read as virtual-relative and the last disqualified processing
 // point was left as a second root, so A's past lost the coin that only B spent and a block on A spending it was
-// disqualified. The resolve now ends on the first UTXO-valid tip in DAGKnight tip order (A's tip or B's tip), with one
-// UTXO diff root either way, and a block on A spending the coin only B spent is valid and becomes virtual's selected
+// disqualified. Whichever tip DAGKnight tip order resolves first, the resolve ends on A's tip, the heaviest valid block,
+// with one UTXO diff root, and a block on A spending the coin only B spent is valid and becomes virtual's selected
 // parent; TestResolveVirtualMovesOntoValidBranchTipWithDiffChild keeps the move onto another branch's tip covered.
 func TestResolveVirtualKeepsOneUTXODiffRootOverDisqualifiedSelectedParent(t *testing.T) {
 	h := newStaleRootHarness(t, "TestStaleRootDisqualifiedSelectedParent")
@@ -401,7 +401,7 @@ func TestResolveVirtualKeepsOneUTXODiffRootOverDisqualifiedSelectedParent(t *tes
 	aOK := h.insert(h.build([]*externalapi.DomainHash{aBad}, nil, false), false)
 	h.check("A's invalid block and its child pending")
 
-	tipsBeforeLastCall := h.resolveUntilComplete(1, 8)
+	h.resolveUntilComplete(1, 8)
 	h.check("resolved")
 	for hash, want := range map[*externalapi.DomainHash]externalapi.BlockStatus{
 		aBad: externalapi.StatusDisqualifiedFromChain,
@@ -411,7 +411,7 @@ func TestResolveVirtualKeepsOneUTXODiffRootOverDisqualifiedSelectedParent(t *tes
 			t.Fatalf("status of %s is %s, expected %s", hash, got, want)
 		}
 	}
-	h.expectSelectedParent("resolved", h.firstValidTipInDAGKnightOrder(tipsBeforeLastCall))
+	h.expectSelectedParent("resolved", aTip)
 
 	aSpend := h.insert(h.build([]*externalapi.DomainHash{aTip}, []*externalapi.DomainTransaction{spendCoin}, false), true)
 	if status := blockStatus(t, h.tc, aSpend); status != externalapi.StatusUTXOValid {

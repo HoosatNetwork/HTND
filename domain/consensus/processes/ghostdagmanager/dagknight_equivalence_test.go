@@ -357,8 +357,20 @@ func TestPartitionByLCAFutureGroupsSharedSuffixes(t *testing.T) {
 	if len(parts) != 2 {
 		t.Fatalf("expected 2 partitions ([a, b] and [c]), got %d: %v", len(parts), parts)
 	}
-	if !((len(parts[0]) == 2 && len(parts[1]) == 1) || (len(parts[0]) == 1 && len(parts[1]) == 2)) {
-		t.Fatalf("unexpected partition sizes: %v", parts)
+	sameMembers := func(got, want []*externalapi.DomainHash) bool {
+		if len(got) != len(want) {
+			return false
+		}
+		for _, w := range want {
+			if !contains(got, w) {
+				return false
+			}
+		}
+		return true
+	}
+	ab, c1 := []*externalapi.DomainHash{a, b}, []*externalapi.DomainHash{c}
+	if !(sameMembers(parts[0], ab) && sameMembers(parts[1], c1)) && !(sameMembers(parts[0], c1) && sameMembers(parts[1], ab)) {
+		t.Fatalf("expected partitions {a, b} and {c} (a=%s b=%s c=%s), got %v", a, b, c, parts)
 	}
 }
 
@@ -491,10 +503,13 @@ func BenchmarkOrderDAGTips(b *testing.B) {
 // TestDAGKnightCalculateRankMatchesLegacy is the consensus-critical check left after OrderDAG's
 // behavior was changed on purpose. From block version 6 dynamicKForBlock colors every block with
 // K = CalculateRank(parents, parents), so a change in CalculateRank changes blue scores and blue work
-// in headers and splits the network. getAnticone, kColouring's memo and the agrees() error handling
-// were rewritten for OrderDAG, and CalculateRank goes through them; it must still return exactly
-// what the legacy implementation returned, both on arbitrary sub-DAGs and on the (parents, parents)
-// calls dynamicKForBlock makes.
+// in headers and splits the network. The legacy oracle computes its anticones with its own
+// AnticoneFromBlocks call (legacyGetAnticone), so it cannot follow a change to getAnticone.
+//
+// Parent sets where one parent is an ancestor of another are included on purpose: they are valid
+// before ParentsIncestVersion (10), and they are where an anticone restricted to G gives a different
+// rank than AnticoneFromBlocks. Restricting the rank path's anticone changed the rank of about one
+// such set in 170.
 func TestDAGKnightCalculateRankMatchesLegacy(t *testing.T) {
 	for seed := int64(1); seed <= 300; seed++ {
 		rng := rand.New(rand.NewSource(seed * 104729))
@@ -540,6 +555,34 @@ func TestDAGKnightCalculateRankMatchesLegacy(t *testing.T) {
 			if !errorsMatch(newErr, oldErr) || newRank != oldRank {
 				t.Fatalf("seed %d block %s (%d parents): dynamic K = %d (%v), legacy %d (%v)", seed, block,
 					len(parents), newRank, newErr, oldRank, oldErr)
+			}
+		}
+	}
+
+	// Random sets of recent blocks as (parents, parents), most of them with a block and one of its ancestors.
+	for seed := int64(1); seed <= 1500; seed++ {
+		rng := rand.New(rand.NewSource(seed * 31337))
+		d := randomDKDAG(seed, dkDAGShape{
+			chainLen:     3 + rng.Intn(14),
+			branches:     1 + rng.Intn(5),
+			maxDepth:     1 + rng.Intn(4),
+			window:       1 + rng.Intn(5),
+			mergePercent: rng.Intn(60),
+			nested:       rng.Float64(),
+		})
+		newGM, oldGM := d.manager(), d.manager()
+		recent := d.blocks[max(0, len(d.blocks)-10):]
+		for i := 0; i < 6; i++ {
+			n := 2 + rng.Intn(min(5, len(recent)-1))
+			parents := make([]*externalapi.DomainHash, 0, n)
+			for _, j := range rng.Perm(len(recent))[:n] {
+				parents = append(parents, recent[j])
+			}
+			newRank, newErr := newGM.CalculateRank(nil, parents, parents)
+			oldRank, oldErr := oldGM.legacyCalculateRank(nil, parents, parents)
+			if !errorsMatch(newErr, oldErr) || newRank != oldRank {
+				t.Fatalf("seed %d set %d %v: dynamic K = %d (%v), legacy %d (%v)", seed, i, parents, newRank, newErr,
+					oldRank, oldErr)
 			}
 		}
 	}

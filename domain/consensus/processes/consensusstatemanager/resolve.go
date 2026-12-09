@@ -197,81 +197,47 @@ func (h *subDAGMaxHeap) Pop() interface{} {
 	return item
 }
 
-// dagKnightSubDAG collects the sub-DAG between tips and their latest common chain ancestor g,
-// bounded to constants.MaxOrderDAGSize blocks in decreasing BlueScore order so OrderDAG always
-// sees the competing chains above g without walking unboundedly deep on old forks.
+// dagKnightSubDAGAncestorLookups bounds the selected-parent walk that looks for the tips' latest common chain
+// ancestor. The walk runs before the window's size limit applies, and a tip on a long branch would otherwise make it
+// read that whole branch back to the split while ResolveVirtual holds the consensus lock.
+const dagKnightSubDAGAncestorLookups = 4 * constants.MaxOrderDAGSize
+
+// dagKnightSubDAG collects the window OrderDAG orders the tips over: the tips and the blocks below them down to their
+// latest common chain ancestor g (excluded), at most constants.MaxOrderDAGSize blocks.
+//
+//   - At most constants.MaxOrderDAGSize tips seed the window, highest blue score first (larger hash on a tie). A tip
+//     left out cannot be OrderDAG's pick, so the caller orders it after the picks (visitTipsInDAGKnightOrder).
+//   - Blocks are admitted in decreasing blue score as they come off the heap, not as they are found, so when the window
+//     fills up the last slots go to the highest-scored blocks still waiting.
+//   - If g is not found within dagKnightSubDAGAncestorLookups selected-parent lookups, the window is built without the
+//     cut at g: it is still bounded, and OrderDAG still orders the tips over it.
 func (csm *consensusStateManager) dagKnightSubDAG(stagingArea *model.StagingArea, tips []*externalapi.DomainHash) ([]*externalapi.DomainHash, error) {
-	selectedParents := make(map[externalapi.DomainHash]*externalapi.DomainHash)
-	getSelectedParent := func(block *externalapi.DomainHash) (*externalapi.DomainHash, error) {
-		if block == nil || block.Equal(model.VirtualGenesisBlockHash) {
-			return nil, nil
+	seeds := make([]subDAGHeapItem, 0, len(tips))
+	seen := make(map[externalapi.DomainHash]struct{}, len(tips))
+	for _, tip := range tips {
+		if _, ok := seen[*tip]; ok {
+			continue
 		}
-		if sp, ok := selectedParents[*block]; ok {
-			return sp, nil
-		}
-		gd, err := csm.ghostdagDataStore.Get(csm.databaseContext, stagingArea, block, false)
+		seen[*tip] = struct{}{}
+		gd, err := csm.ghostdagDataStore.Get(csm.databaseContext, stagingArea, tip, false)
 		if err != nil {
 			return nil, err
 		}
-		sp := gd.SelectedParent()
-		selectedParents[*block] = sp
-		return sp, nil
+		seeds = append(seeds, subDAGHeapItem{hash: tip, blueScore: gd.BlueScore()})
+	}
+	sort.Slice(seeds, func(i, j int) bool { return subDAGMaxHeap(seeds).Less(i, j) })
+	if len(seeds) > constants.MaxOrderDAGSize {
+		seeds = seeds[:constants.MaxOrderDAGSize]
+	}
+	if len(seeds) == 0 {
+		return nil, nil
 	}
 
-	g := tips[0]
-	for _, tip := range tips[1:] {
-		if g == nil || g.Equal(model.VirtualGenesisBlockHash) {
-			break
-		}
-		if g.Equal(tip) {
-			continue
-		}
-		seenA := map[externalapi.DomainHash]struct{}{*g: {}}
-		seenB := map[externalapi.DomainHash]struct{}{*tip: {}}
-		x, y := g, tip
-		var meeting *externalapi.DomainHash
-		for meeting == nil {
-			xDone := x == nil || x.Equal(model.VirtualGenesisBlockHash)
-			yDone := y == nil || y.Equal(model.VirtualGenesisBlockHash)
-			if xDone && yDone {
-				meeting = model.VirtualGenesisBlockHash
-				break
-			}
-			if !xDone {
-				next, err := getSelectedParent(x)
-				if err != nil {
-					return nil, err
-				}
-				x = next
-				if x == nil {
-					x = model.VirtualGenesisBlockHash
-				}
-				if _, ok := seenB[*x]; ok {
-					meeting = x
-					break
-				}
-				seenA[*x] = struct{}{}
-			}
-			if !yDone {
-				next, err := getSelectedParent(y)
-				if err != nil {
-					return nil, err
-				}
-				y = next
-				if y == nil {
-					y = model.VirtualGenesisBlockHash
-				}
-				if _, ok := seenA[*y]; ok {
-					meeting = y
-					break
-				}
-				seenB[*y] = struct{}{}
-			}
-		}
-		g = meeting
+	g, found, err := csm.latestCommonChainAncestorWithin(stagingArea, seeds, dagKnightSubDAGAncestorLookups)
+	if err != nil {
+		return nil, err
 	}
-
-	hasCommonAncestor := g != nil && !g.Equal(model.VirtualGenesisBlockHash)
+	hasCommonAncestor := found && !g.Equal(model.VirtualGenesisBlockHash)
 	var gBlueScore uint64
 	if hasCommonAncestor {
 		gGD, err := csm.ghostdagDataStore.Get(csm.databaseContext, stagingArea, g, false)
@@ -281,38 +247,35 @@ func (csm *consensusStateManager) dagKnightSubDAG(stagingArea *model.StagingArea
 		gBlueScore = gGD.BlueScore()
 	}
 
-	subDAG := make([]*externalapi.DomainHash, 0, min(constants.MaxOrderDAGSize, len(tips)*8))
-	inSubDAG := make(map[externalapi.DomainHash]struct{})
+	subDAG := make([]*externalapi.DomainHash, 0, min(constants.MaxOrderDAGSize, len(seeds)*8))
+	admitted := make(map[externalapi.DomainHash]struct{}, constants.MaxOrderDAGSize)
+	queued := make(map[externalapi.DomainHash]struct{}, constants.MaxOrderDAGSize)
 	h := &subDAGMaxHeap{}
-	heap.Init(h)
-
-	for _, tip := range tips {
-		if _, exists := inSubDAG[*tip]; exists {
-			continue
-		}
-		gd, err := csm.ghostdagDataStore.Get(csm.databaseContext, stagingArea, tip, false)
-		if err != nil {
-			return nil, err
-		}
-		inSubDAG[*tip] = struct{}{}
-		subDAG = append(subDAG, tip)
-		heap.Push(h, subDAGHeapItem{hash: tip, blueScore: gd.BlueScore()})
+	for _, seed := range seeds {
+		admitted[*seed.hash] = struct{}{}
+		queued[*seed.hash] = struct{}{}
+		subDAG = append(subDAG, seed.hash)
+		heap.Push(h, seed)
 	}
 
 	for h.Len() > 0 && len(subDAG) < constants.MaxOrderDAGSize {
 		cur := heap.Pop(h).(subDAGHeapItem)
+		if _, ok := admitted[*cur.hash]; !ok {
+			admitted[*cur.hash] = struct{}{}
+			subDAG = append(subDAG, cur.hash)
+			if len(subDAG) >= constants.MaxOrderDAGSize {
+				break
+			}
+		}
 		parents, err := csm.dagTopologyManager.Parents(stagingArea, cur.hash)
 		if err != nil {
 			return nil, err
 		}
 		for _, parent := range parents {
-			if len(subDAG) >= constants.MaxOrderDAGSize {
-				break
-			}
 			if parent == nil || parent.Equal(model.VirtualGenesisBlockHash) {
 				continue
 			}
-			if _, exists := inSubDAG[*parent]; exists {
+			if _, ok := queued[*parent]; ok {
 				continue
 			}
 			if hasCommonAncestor && parent.Equal(g) {
@@ -337,13 +300,94 @@ func (csm *consensusStateManager) dagKnightSubDAG(stagingArea *model.StagingArea
 					continue
 				}
 			}
-			inSubDAG[*parent] = struct{}{}
-			subDAG = append(subDAG, parent)
+			queued[*parent] = struct{}{}
 			heap.Push(h, subDAGHeapItem{hash: parent, blueScore: parentGD.BlueScore()})
 		}
 	}
 
 	return subDAG, nil
+}
+
+// latestCommonChainAncestorWithin returns the latest block on the selected-parent chains of all the given blocks (each
+// chain includes the block itself and ends at model.VirtualGenesisBlockHash), walking the chains pairwise down to
+// where they meet. It gives up after maxLookups selected-parent reads and returns found=false: an ancestor it did not
+// reach is not reported as a split.
+func (csm *consensusStateManager) latestCommonChainAncestorWithin(stagingArea *model.StagingArea,
+	blocks []subDAGHeapItem, maxLookups int,
+) (ancestor *externalapi.DomainHash, found bool, err error) {
+	selectedParents := make(map[externalapi.DomainHash]*externalapi.DomainHash)
+	lookups := 0
+	selectedParent := func(block *externalapi.DomainHash) (*externalapi.DomainHash, bool, error) {
+		if block.Equal(model.VirtualGenesisBlockHash) {
+			return model.VirtualGenesisBlockHash, true, nil
+		}
+		if sp, ok := selectedParents[*block]; ok {
+			return sp, true, nil
+		}
+		if lookups >= maxLookups {
+			return nil, false, nil
+		}
+		lookups++
+		gd, err := csm.ghostdagDataStore.Get(csm.databaseContext, stagingArea, block, false)
+		if err != nil {
+			return nil, false, err
+		}
+		sp := gd.SelectedParent()
+		if sp == nil {
+			sp = model.VirtualGenesisBlockHash
+		}
+		selectedParents[*block] = sp
+		return sp, true, nil
+	}
+
+	g := blocks[0].hash
+	for _, item := range blocks[1:] {
+		tip := item.hash
+		if g.Equal(model.VirtualGenesisBlockHash) {
+			break
+		}
+		if g.Equal(tip) {
+			continue
+		}
+		seenA := map[externalapi.DomainHash]struct{}{*g: {}}
+		seenB := map[externalapi.DomainHash]struct{}{*tip: {}}
+		x, y := g, tip
+		var meeting *externalapi.DomainHash
+		for meeting == nil {
+			xDone := x.Equal(model.VirtualGenesisBlockHash)
+			yDone := y.Equal(model.VirtualGenesisBlockHash)
+			if xDone && yDone {
+				meeting = model.VirtualGenesisBlockHash
+				break
+			}
+			if !xDone {
+				next, ok, err := selectedParent(x)
+				if err != nil || !ok {
+					return nil, false, err
+				}
+				x = next
+				if _, ok := seenB[*x]; ok {
+					meeting = x
+					break
+				}
+				seenA[*x] = struct{}{}
+			}
+			if !yDone {
+				next, ok, err := selectedParent(y)
+				if err != nil || !ok {
+					return nil, false, err
+				}
+				y = next
+				if _, ok := seenA[*y]; ok {
+					meeting = y
+					break
+				}
+				seenB[*y] = struct{}{}
+			}
+		}
+		g = meeting
+	}
+	return g, true, nil
 }
 
 func (csm *consensusStateManager) orderedCandidateTips(stagingArea *model.StagingArea) ([]*externalapi.DomainHash, error) {

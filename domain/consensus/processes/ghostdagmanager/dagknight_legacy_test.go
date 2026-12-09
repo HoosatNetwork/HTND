@@ -111,7 +111,7 @@ func (gm *ghostdagManager) legacyOrderDAG(stagingArea *model.StagingArea, G []*e
 	ordering = append(ordering, orderP...)
 	ordering = append(ordering, p)
 
-	anticoneP, err := gm.getAnticone(stagingArea, p, G)
+	anticoneP, err := gm.legacyGetAnticone(stagingArea, p, G)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -370,7 +370,7 @@ func (gm *ghostdagManager) legacyTieBreaking(stagingArea *model.StagingArea, G [
 			chain := res.Chain
 
 			for _, B := range F.Blues {
-				anticoneB, _ := gm.getAnticone(stagingArea, B, G)
+				anticoneB, _ := gm.legacyGetAnticone(stagingArea, B, G)
 				if len(intersect(anticoneB, chain)) >= kp {
 					Ci[*B] = struct{}{}
 				}
@@ -479,7 +479,7 @@ func (gm *ghostdagManager) legacyKColouring(stagingArea *model.StagingArea, C *e
 	chainG := append(parentResults[*Bmax].chain, Bmax)
 
 	// Step 6: Compute anticone of Bmax in G
-	anticone, err := gm.getAnticone(stagingArea, Bmax, G)
+	anticone, err := gm.legacyGetAnticone(stagingArea, Bmax, G)
 	if err != nil {
 		return KColouringResult{}, err
 	}
@@ -492,7 +492,7 @@ func (gm *ghostdagManager) legacyKColouring(stagingArea *model.StagingArea, C *e
 	// Step 8: For each B in anticone of Bmax (in order)
 	for _, B := range anticone {
 		// Compute anticone of B in G
-		anticoneB, err := gm.getAnticone(stagingArea, B, G)
+		anticoneB, err := gm.legacyGetAnticone(stagingArea, B, G)
 		if err != nil {
 			return KColouringResult{}, err
 		}
@@ -500,7 +500,7 @@ func (gm *ghostdagManager) legacyKColouring(stagingArea *model.StagingArea, C *e
 		// Check condition: |chain_G ∩ anticone_G(B)| ≤ k
 		if len(intersect(chainG, anticoneB)) <= k {
 			// Check condition: |blues_G ∩ anticone_G(Bmax)| < k
-			anticoneBmax, err := gm.getAnticone(stagingArea, Bmax, G)
+			anticoneBmax, err := gm.legacyGetAnticone(stagingArea, Bmax, G)
 			if err != nil {
 				return KColouringResult{}, err
 			}
@@ -571,4 +571,12 @@ func (gm *ghostdagManager) legacygetPast(stagingArea *model.StagingArea, block *
 		}
 	}
 	return past, nil
+}
+
+// legacyGetAnticone is the anticone the legacy procedures used: dagTraversalManager.AnticoneFromBlocks from G. The
+// oracle keeps its own copy so it cannot follow a change to getAnticone and agree with it by construction.
+func (gm *ghostdagManager) legacyGetAnticone(stagingArea *model.StagingArea, block *externalapi.DomainHash,
+	G []*externalapi.DomainHash,
+) ([]*externalapi.DomainHash, error) {
+	return gm.dagTraversalManager.AnticoneFromBlocks(stagingArea, G, block, 0)
 }

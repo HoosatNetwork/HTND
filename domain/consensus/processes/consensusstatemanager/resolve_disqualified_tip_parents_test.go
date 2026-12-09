@@ -13,10 +13,10 @@ import (
 // The tests in this file pin that a disqualified block does not take its valid ancestors out of the running for virtual's
 // selected parent. kaspad keeps a disqualified block in the tips, and selectVirtualSelectedParent replaces it by its
 // parents once all their children are disqualified. calculateNewTips instead dropped the disqualified block and its
-// parents, so a single invalid block on top of the only chain left no tip. On the ResolveVirtual path the tests expect
-// DAGKnight tip ordering (findNextPendingTip from block version 6): once the tips are resolved, virtual is on the first
-// UTXO-valid tip in that order (firstValidTipInDAGKnightOrder), which need not be the heaviest one. Every test also runs
-// the invariant checks of resolve_stale_root_test.go after every step.
+// parents, so a single invalid block on top of the only chain left no tip. From block version 6 ResolveVirtual resolves
+// the tips in DAGKnight tip order, but it keeps going until no tip overcomes virtual's selected parent, so a completed
+// resolve ends on the heaviest valid block; the expected blocks are fixed by each fixture, not read back from the code
+// under test. Every test also runs the invariant checks of resolve_stale_root_test.go after every step.
 
 // dagKnightOrderedTips returns the given tips in DAGKnight tip order (using OrderDAG over the sub-DAG
 // between the tips and their latest common chain ancestor).
@@ -29,39 +29,20 @@ func dagKnightOrderedTips(t *testing.T, tc testapi.TestConsensus, tips []*extern
 	return ordered
 }
 
-// firstValidTipInDAGKnightOrder is the reference for virtual's selected parent once ResolveVirtual is done: the
-// first UTXO-valid tip in TipsInDecreasingDAGKnightOrder (which unwraps disqualified tips to their valid ancestors
-// and orders them via OrderDAG over the sub-DAG).
-func (h *staleRootHarness) firstValidTipInDAGKnightOrder(_ []*externalapi.DomainHash) *externalapi.DomainHash {
-	h.t.Helper()
-	ordered, err := consensusstatemanager.TipsInDecreasingDAGKnightOrder(h.tc.ConsensusStateManager())
-	if err != nil {
-		h.t.Fatalf("Error ordering candidate tips: %+v", err)
-	}
-	for _, tip := range ordered {
-		if blockStatus(h.t, h.tc, tip) == externalapi.StatusUTXOValid {
-			return tip
-		}
-	}
-	h.t.Fatalf("none of the ordered candidate tips %v is UTXO-valid", ordered)
-	return nil
-}
-
 // resolveUntilComplete calls ResolveVirtual(maxBlocksToResolve) until it reports a completed resolve, running the
-// invariant checks after every incomplete call, and returns the stored tips from just before the completing call.
-func (h *staleRootHarness) resolveUntilComplete(maxBlocksToResolve uint64, maxCalls int) []*externalapi.DomainHash {
+// invariant checks after every incomplete call.
+func (h *staleRootHarness) resolveUntilComplete(maxBlocksToResolve uint64, maxCalls int) {
 	h.t.Helper()
 	for call := 1; ; call++ {
 		if call > maxCalls {
 			h.t.Fatalf("ResolveVirtual(%d) did not finish in %d calls", maxBlocksToResolve, maxCalls)
 		}
-		tipsBefore := h.tips()
 		complete := h.resolve(maxBlocksToResolve)
 		sp := virtualSelectedParent(h.t, h.tc)
 		h.t.Logf("ResolveVirtual(%d) call %d: complete=%t, virtual selected parent %s (%s)", maxBlocksToResolve, call,
 			complete, sp, blockStatus(h.t, h.tc, sp))
 		if complete {
-			return tipsBefore
+			return
 		}
 		h.check(fmt.Sprintf("ResolveVirtual(%d) call %d", maxBlocksToResolve, call))
 	}
@@ -184,8 +165,8 @@ func TestAddBlockOnGenesisKeepsGenesisOverDisqualifiedChild(t *testing.T) {
 
 // TestResolveVirtualFollowsDAGKnightTipOrderOverDisqualifiedChild is the ResolveVirtual path: A gets an invalid block
 // and a child, left pending as IBD leaves them. Once both are disqualified, ResolveVirtual resolves the tips in DAGKnight
-// tip order. Virtual must end on the first UTXO-valid tip in that order, whole and in chunks, with no disqualified
-// virtual parent, and the next valid block on A must extend virtual.
+// tip order, which may try B's lighter tip first. Virtual must still end on A's tip, the heaviest valid block, whole and
+// in chunks, with no disqualified virtual parent, and the next valid block on A must extend virtual.
 func TestResolveVirtualFollowsDAGKnightTipOrderOverDisqualifiedChild(t *testing.T) {
 	for _, chunk := range []uint64{0, 1} {
 		t.Run(fmt.Sprintf("chunk=%d", chunk), func(t *testing.T) {
@@ -197,14 +178,14 @@ func TestResolveVirtualFollowsDAGKnightTipOrderOverDisqualifiedChild(t *testing.
 			aAbove := h.insert(h.build([]*externalapi.DomainHash{aBad}, nil, false), false)
 			h.check("A's invalid block and its child pending")
 
-			tipsBeforeLastCall := h.resolveUntilComplete(chunk, 8)
+			h.resolveUntilComplete(chunk, 8)
 			h.check("resolved")
 			for _, hash := range []*externalapi.DomainHash{aBad, aAbove} {
 				if status := blockStatus(t, h.tc, hash); status != externalapi.StatusDisqualifiedFromChain {
 					t.Fatalf("status of %s is %s, expected %s", hash, status, externalapi.StatusDisqualifiedFromChain)
 				}
 			}
-			h.expectSelectedParent("resolved", h.firstValidTipInDAGKnightOrder(tipsBeforeLastCall))
+			h.expectSelectedParent("resolved", aTip)
 			h.expectNoDisqualifiedVirtualParent("resolved")
 
 			aNext := h.insert(h.build([]*externalapi.DomainHash{aTip}, nil, false), true)
@@ -339,7 +320,7 @@ func TestRestoredTipLeavesTipsInPastOfAnotherTip(t *testing.T) {
 // already UTXO-valid block of another branch whose diff has a diff child. B is resolved and virtual is on B's tip. A,
 // heavier, starts with an invalid block on the fork and arrives pending; the chunked resolve makes A's disqualified
 // processing point virtual's selected parent (B's tip gets a diff child), and the completed resolve moves virtual back
-// onto B's tip, the first UTXO-valid tip in DAGKnight tip order. A is extended until DAGKnight tip order tries A's tip
+// onto B's tip, the heaviest valid block once A is disqualified. A is extended until DAGKnight tip order tries A's tip
 // before B's: with B's tip first, ResolveVirtual finds virtual already on it and never resolves A.
 func TestResolveVirtualMovesOntoValidBranchTipWithDiffChild(t *testing.T) {
 	h := newStaleRootHarness(t, "TestDisqualifiedTipParentsCrossBranch")
@@ -364,12 +345,10 @@ func TestResolveVirtualMovesOntoValidBranchTipWithDiffChild(t *testing.T) {
 	h.check("A pending")
 
 	sawDiffChild := false
-	var tipsBeforeLastCall []*externalapi.DomainHash
 	for call := 1; ; call++ {
 		if call > 16 {
 			t.Fatalf("ResolveVirtual(1) did not finish in %d calls", call-1)
 		}
-		tipsBeforeLastCall = h.tips()
 		complete := h.resolve(1)
 		h.check(fmt.Sprintf("ResolveVirtual(1) call %d", call))
 		if !virtualSelectedParent(t, h.tc).Equal(bTip) && h.hasDiffChild(bTip) {
@@ -383,9 +362,6 @@ func TestResolveVirtualMovesOntoValidBranchTipWithDiffChild(t *testing.T) {
 		t.Fatalf("B's tip never had a diff child while virtual was on A")
 	}
 	h.check("resolved")
-	if want := h.firstValidTipInDAGKnightOrder(tipsBeforeLastCall); !want.Equal(bTip) {
-		t.Fatalf("the first UTXO-valid tip in DAGKnight tip order is %s, expected B's tip %s", want, bTip)
-	}
 	h.expectSelectedParent("resolved", bTip)
 
 	bNext := h.insert(h.build([]*externalapi.DomainHash{bTip}, nil, false), true)

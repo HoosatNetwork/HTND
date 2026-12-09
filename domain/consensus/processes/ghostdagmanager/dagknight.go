@@ -79,7 +79,9 @@ func (gm *ghostdagManager) getTipsInG(stagingArea *model.StagingArea, G []*exter
 // Output: The selected tip of G, and a total ordering over all blocks in G
 func (gm *ghostdagManager) OrderDAG(stagingArea *model.StagingArea, G []*externalapi.DomainHash) (*externalapi.DomainHash, []*externalapi.DomainHash, error) {
 	G = filterNil(G)
-	return gm.orderDAG(stagingArea, G, newDAGKnightMemoForG(G))
+	memo := newDAGKnightMemoForG(G)
+	memo.restrictToG = true
+	return gm.orderDAG(stagingArea, G, memo)
 }
 
 func (gm *ghostdagManager) orderDAG(stagingArea *model.StagingArea, G []*externalapi.DomainHash, memo *dagKnightMemo) (*externalapi.DomainHash, []*externalapi.DomainHash, error) {
@@ -190,7 +192,7 @@ func (gm *ghostdagManager) orderDAG(stagingArea *model.StagingArea, G []*externa
 	ordering = append(ordering, orderP...)
 	ordering = append(ordering, p)
 
-	anticoneP, err := gm.getAnticone(stagingArea, p, G)
+	anticoneP, err := gm.anticoneFor(stagingArea, p, G, memo)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -240,6 +242,9 @@ type kColouringKey struct {
 // (up to maxMemoizedSubDAGBlocks), so keys are collision-free and results are identical to
 // recomputing them.
 type dagKnightMemo struct {
+	// restrictToG selects the anticone scope (see anticoneFor). It is set only for the ordering entry points
+	// (OrderDAG, TieBreaking), never for CalculateRank or KColouring, which dynamicKForBlock depends on.
+	restrictToG     bool
 	selectedParents map[externalapi.DomainHash]*externalapi.DomainHash
 	lcas            map[[2]externalapi.DomainHash]*externalapi.DomainHash
 	indexByHash     map[externalapi.DomainHash]int
@@ -650,7 +655,9 @@ func (gm *ghostdagManager) calculateRank(stagingArea *model.StagingArea, P, G []
 // Input: G - a block DAG, Ps - list of tips P1, ..., Pm with the same rank k
 // Output: The winning tip Pi among Ps
 func (gm *ghostdagManager) TieBreaking(stagingArea *model.StagingArea, G []*externalapi.DomainHash, Ps []*externalapi.DomainHash, k int) (*externalapi.DomainHash, error) {
-	return gm.tieBreaking(stagingArea, G, Ps, k, newDAGKnightMemoForG(G))
+	memo := newDAGKnightMemoForG(G)
+	memo.restrictToG = true
+	return gm.tieBreaking(stagingArea, G, Ps, k, memo)
 }
 
 func (gm *ghostdagManager) tieBreaking(stagingArea *model.StagingArea, G []*externalapi.DomainHash, Ps []*externalapi.DomainHash, k int, memo *dagKnightMemo) (*externalapi.DomainHash, error) {
@@ -675,7 +682,7 @@ func (gm *ghostdagManager) tieBreaking(stagingArea *model.StagingArea, G []*exte
 		if anticone, ok := anticones[*B]; ok {
 			return anticone
 		}
-		anticone, _ := gm.getAnticone(stagingArea, B, G)
+		anticone, _ := gm.anticoneFor(stagingArea, B, G, memo)
 		anticones[*B] = anticone
 		return anticone
 	}
@@ -812,7 +819,7 @@ func (gm *ghostdagManager) kColouringOfDAG(stagingArea *model.StagingArea, G []*
 	chainG = append(chainG, parentResults[*Bmax].chain...)
 	chainG = append(chainG, Bmax)
 
-	anticone, err := gm.getAnticone(stagingArea, Bmax, G)
+	anticone, err := gm.anticoneFor(stagingArea, Bmax, G, memo)
 	if err != nil {
 		return KColouringResult{}, err
 	}
@@ -821,7 +828,7 @@ func (gm *ghostdagManager) kColouringOfDAG(stagingArea *model.StagingArea, G []*
 	})
 
 	for _, B := range anticone {
-		anticoneB, err := gm.getAnticone(stagingArea, B, G)
+		anticoneB, err := gm.anticoneFor(stagingArea, B, G, memo)
 		if err != nil {
 			return KColouringResult{}, err
 		}
@@ -894,8 +901,22 @@ func (gm *ghostdagManager) kColouring(stagingArea *model.StagingArea, C *externa
 	if err != nil {
 		return KColouringResult{}, err
 	}
+	// On the ordering path the colouring describes the window G alone, so a parent outside G can enter neither the
+	// blues nor the chain. The rank path keeps every parent: CalculateRank's result is consensus (see anticoneFor).
+	var inG map[externalapi.DomainHash]struct{}
+	if memo.restrictToG {
+		inG = make(map[externalapi.DomainHash]struct{}, len(G))
+		for _, block := range G {
+			inG[*block] = struct{}{}
+		}
+	}
 
 	for _, B := range parents {
+		if inG != nil {
+			if _, ok := inG[*B]; !ok {
+				continue
+			}
+		}
 		// Step 2a: Compute past_G(B)
 		pastB, err := gm.getPast(stagingArea, B, G)
 		if err != nil {
@@ -956,7 +977,7 @@ func (gm *ghostdagManager) kColouring(stagingArea *model.StagingArea, C *externa
 	chainG = append(chainG, Bmax)
 
 	// Step 6: Compute anticone of Bmax in G
-	anticone, err := gm.getAnticone(stagingArea, Bmax, G)
+	anticone, err := gm.anticoneFor(stagingArea, Bmax, G, memo)
 	if err != nil {
 		return KColouringResult{}, err
 	}
@@ -969,7 +990,7 @@ func (gm *ghostdagManager) kColouring(stagingArea *model.StagingArea, C *externa
 	// Step 8: For each B in anticone of Bmax (in order)
 	for _, B := range anticone {
 		// Compute anticone of B in G
-		anticoneB, err := gm.getAnticone(stagingArea, B, G)
+		anticoneB, err := gm.anticoneFor(stagingArea, B, G, memo)
 		if err != nil {
 			return KColouringResult{}, err
 		}
@@ -1183,9 +1204,33 @@ func (gm *ghostdagManager) getPast(stagingArea *model.StagingArea, block *extern
 	return past, nil
 }
 
-// getAnticone returns blocks in G that are in the anticone of block (strictly restricted to G).
-// Used in OrderDAG, KColouring, and TieBreaking for anticone computations.
+// anticoneFor returns the anticone of block for the procedure memo belongs to. The ordering entry points (OrderDAG,
+// TieBreaking) use getAnticoneInG, restricted to G, so a window of the DAG is ordered by what is in it. CalculateRank
+// and KColouring keep getAnticone's scope unchanged: from block version 6 dynamicKForBlock colours every block with
+// K = CalculateRank(parents, parents), and before ParentsIncestVersion a parent may be an ancestor of another parent,
+// where the two scopes give different ranks. Changing the rank there would change blue scores and split the network.
+func (gm *ghostdagManager) anticoneFor(stagingArea *model.StagingArea, block *externalapi.DomainHash,
+	G []*externalapi.DomainHash, memo *dagKnightMemo,
+) ([]*externalapi.DomainHash, error) {
+	if memo != nil && memo.restrictToG {
+		return gm.getAnticoneInG(stagingArea, block, G)
+	}
+	return gm.getAnticone(stagingArea, block, G)
+}
+
+// getAnticone returns the anticone of block as dagTraversalManager.AnticoneFromBlocks computes it from G. Its scope is
+// part of consensus through CalculateRank (see anticoneFor); do not change it.
 func (gm *ghostdagManager) getAnticone(stagingArea *model.StagingArea, block *externalapi.DomainHash, G []*externalapi.DomainHash) ([]*externalapi.DomainHash, error) {
+	result, err := gm.dagTraversalManager.AnticoneFromBlocks(stagingArea, G, block, 0)
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// getAnticoneInG returns the blocks of G that are in the anticone of block, and nothing outside G. Used only on the
+// ordering path (see anticoneFor).
+func (gm *ghostdagManager) getAnticoneInG(stagingArea *model.StagingArea, block *externalapi.DomainHash, G []*externalapi.DomainHash) ([]*externalapi.DomainHash, error) {
 	anticone := make([]*externalapi.DomainHash, 0)
 	for _, candidate := range G {
 		if candidate == nil || candidate.Equal(block) {
