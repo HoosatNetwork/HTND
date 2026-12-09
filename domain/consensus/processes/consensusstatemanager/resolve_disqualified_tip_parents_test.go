@@ -67,13 +67,36 @@ func (h *staleRootHarness) resolveUntilComplete(maxBlocksToResolve uint64, maxCa
 	}
 }
 
-// expectValidSelectedParent fails unless virtual's selected parent is UTXO-valid.
-func (h *staleRootHarness) expectValidSelectedParent(step string) {
+// heaviestValidBlock is the reference for virtual's selected parent: of the given blocks, the UTXO-valid one with the
+// most blue work, the larger hash on a tie (GHOSTDAG's parent-selection order). It reads only GHOSTDAG data and block
+// statuses, not the tips or anything else the code under test chooses.
+func (h *staleRootHarness) heaviestValidBlock(blocks []*externalapi.DomainHash) *externalapi.DomainHash {
 	h.t.Helper()
-	if sp := virtualSelectedParent(h.t, h.tc); blockStatus(h.t, h.tc, sp) != externalapi.StatusUTXOValid {
-		h.t.Fatalf("%s: virtual's selected parent %s is %s, expected %s", step, sp, blockStatus(h.t, h.tc, sp),
-			externalapi.StatusUTXOValid)
+	stagingArea := model.NewStagingArea()
+	var best *externalapi.DomainHash
+	var bestData *externalapi.BlockGHOSTDAGData
+	for _, block := range blocks {
+		if blockStatus(h.t, h.tc, block) != externalapi.StatusUTXOValid {
+			continue
+		}
+		data, err := h.tc.GHOSTDAGDataStore().Get(h.tc.DatabaseContext(), stagingArea, block, false)
+		if err != nil {
+			h.t.Fatalf("Error getting the GHOSTDAG data of %s: %+v", block, err)
+		}
+		if best == nil {
+			best, bestData = block, data
+			continue
+		}
+		switch data.BlueWork().Cmp(bestData.BlueWork()) {
+		case 1:
+			best, bestData = block, data
+		case 0:
+			if best.Less(block) {
+				best, bestData = block, data
+			}
+		}
 	}
+	return best
 }
 
 func (h *staleRootHarness) expectSelectedParent(step string, want *externalapi.DomainHash) {
@@ -84,42 +107,16 @@ func (h *staleRootHarness) expectSelectedParent(step string, want *externalapi.D
 	}
 }
 
-// expectNoDisqualifiedVirtualParent fails if virtual's selected parent is disqualified, or if a disqualified block is a
-// virtual parent in its own right: a stored tip, or in the past of no stored tip. The fix keeps disqualified blocks out
-// of the tips virtual's parents are picked from, and it must not start merging them as tips.
-//
-// A disqualified block may still be merged as a stand-in for a tip in its future. When a tip would grow virtual's merge
-// set past its limit, pickVirtualParents (like kaspad's) tries the block where mergeSetIncrease's walk hit the limit
-// instead, without looking at its status. From block version 6 DAGKnight tip order can leave pending tips unresolved
-// behind a lighter valid tip that comes first and loses to virtual's selected parent, so a pending tip above a
-// disqualified block stays a tip and that fallback can reach the disqualified block.
+// expectNoDisqualifiedVirtualParent fails if a virtual parent is disqualified: the fix must not start merging disqualified blocks.
 func (h *staleRootHarness) expectNoDisqualifiedVirtualParent(step string) {
 	h.t.Helper()
-	stagingArea := model.NewStagingArea()
-	if sp := virtualSelectedParent(h.t, h.tc); blockStatus(h.t, h.tc, sp) == externalapi.StatusDisqualifiedFromChain {
-		h.t.Fatalf("%s: virtual's selected parent %s is disqualified", step, sp)
-	}
-	parents, err := h.tc.DAGTopologyManager().Parents(stagingArea, model.VirtualBlockHash)
+	parents, err := h.tc.DAGTopologyManager().Parents(model.NewStagingArea(), model.VirtualBlockHash)
 	if err != nil {
 		h.t.Fatalf("Error getting virtual's parents: %+v", err)
 	}
-	tips := h.tips()
 	for _, parent := range parents {
-		if blockStatus(h.t, h.tc, parent) != externalapi.StatusDisqualifiedFromChain {
-			continue
-		}
-		for _, tip := range tips {
-			if tip.Equal(parent) {
-				h.t.Fatalf("%s: virtual parent %s is disqualified and a stored tip", step, parent)
-			}
-		}
-		isStandIn, err := h.tc.DAGTopologyManager().IsAncestorOfAny(stagingArea, parent, tips)
-		if err != nil {
-			h.t.Fatalf("Error checking ancestry: %+v", err)
-		}
-		if !isStandIn {
-			h.t.Fatalf("%s: virtual parent %s is disqualified and in the past of none of the stored tips %v", step,
-				parent, tips)
+		if blockStatus(h.t, h.tc, parent) == externalapi.StatusDisqualifiedFromChain {
+			h.t.Fatalf("%s: virtual parent %s is disqualified", step, parent)
 		}
 	}
 }
@@ -217,9 +214,9 @@ func TestResolveVirtualFollowsDAGKnightTipOrderOverDisqualifiedChild(t *testing.
 	}
 }
 
-// TestVirtualSelectedParentIsValidOnRandomDAGs runs randomStaleRootScenario with checkSelectedParent, on seeds of its
-// own (the database names differ from TestUTXODiffRootInvariantOnRandomDAGs).
-func TestVirtualSelectedParentIsValidOnRandomDAGs(t *testing.T) {
+// TestVirtualSelectedParentIsHeaviestValidBlockOnRandomDAGs runs randomStaleRootScenario with checkSelectedParent, on
+// seeds of its own (the database names differ from TestUTXODiffRootInvariantOnRandomDAGs).
+func TestVirtualSelectedParentIsHeaviestValidBlockOnRandomDAGs(t *testing.T) {
 	for _, seed := range []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20} {
 		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
 			randomStaleRootScenario(t, seed, 50, true)
