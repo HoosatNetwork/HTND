@@ -6,6 +6,7 @@ import (
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/database"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/model"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/model/externalapi"
+	"github.com/HoosatNetwork/HTND/v2/domain/consensus/utils/constants"
 	"github.com/HoosatNetwork/HTND/v2/infrastructure/logger"
 	"github.com/HoosatNetwork/HTND/v2/util/staging"
 	"github.com/pkg/errors"
@@ -62,6 +63,32 @@ func (csm *consensusStateManager) tipsInDecreasingGHOSTDAGParentSelectionOrder(s
 	return tips, nil
 }
 
+func (csm *consensusStateManager) tipsInDecreasingDAGKnightOrder(stagingArea *model.StagingArea) ([]*externalapi.DomainHash, error) {
+	tips, err := csm.consensusStateStore.Tips(stagingArea, csm.databaseContext)
+	if err != nil {
+		return nil, err
+	}
+
+	// Use DAGKnight OrderDAG to get the ordering of the tips
+	_, ordering, err := csm.ghostdagManager.OrderDAG(stagingArea, tips)
+	if err != nil {
+		return nil, err
+	}
+
+	// Create a map from hash to its position in the ordering (lower index = higher priority)
+	orderMap := make(map[externalapi.DomainHash]int)
+	for i, hash := range ordering {
+		orderMap[*hash] = i
+	}
+
+	// Sort tips by their position in the ordering (ascending order index)
+	sort.Slice(tips, func(i, j int) bool {
+		return orderMap[*tips[i]] < orderMap[*tips[j]]
+	})
+
+	return tips, nil
+}
+
 func (csm *consensusStateManager) findNextPendingTip(stagingArea *model.StagingArea) (*externalapi.DomainHash, externalapi.BlockStatus, error) {
 	// Pending tips are resolved in GHOSTDAG parent-selection order (blue work, hash tie-break) for every block
 	// version, as kaspad does. DAGKnight's OrderDAG on a set of tips puts its own pick first and the other tips in
@@ -70,7 +97,23 @@ func (csm *consensusStateManager) findNextPendingTip(stagingArea *model.StagingA
 	// waited. The processing point has to win virtual's selected parent by blue work anyway (isNewSelectedTip),
 	// so the heaviest tip first is the order that lets ResolveVirtual make progress, and the one
 	// pickVirtualParents uses.
-	orderedTips, err := csm.tipsInDecreasingGHOSTDAGParentSelectionOrder(stagingArea)
+	var orderedTips []*externalapi.DomainHash
+	virtualVersion := constants.GetBlockVersion()
+	virtualGHOSTDAGData, err := csm.ghostdagDataStore.Get(csm.databaseContext, stagingArea, model.VirtualBlockHash, false)
+	if err != nil && !database.IsNotFoundError(err) {
+		return nil, externalapi.StatusInvalid, err
+	}
+	if err == nil {
+		virtualVersion, err = csm.versionOfChildOf(stagingArea, virtualGHOSTDAGData.SelectedParent())
+		if err != nil {
+			return nil, externalapi.StatusInvalid, err
+		}
+	}
+	if virtualVersion >= 6 {
+		orderedTips, err = csm.tipsInDecreasingDAGKnightOrder(stagingArea)
+	} else {
+		orderedTips, err = csm.tipsInDecreasingGHOSTDAGParentSelectionOrder(stagingArea)
+	}
 	// log.Infof("Number of tips %d", len(orderedTips))
 	if err != nil {
 		return nil, externalapi.StatusInvalid, err

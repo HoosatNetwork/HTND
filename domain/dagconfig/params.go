@@ -392,7 +392,7 @@ var testnetHardForkGates = HardForkGates{
 	RefuseMismatchedImportVersion:  12,
 	ValidateHeaderBitsVersion:      12,
 	ValidateIBDPruningPointVersion: 12,
-	ValidateIBDPruningListVersion:  unscheduledHardForkGate,
+	ValidateIBDPruningListVersion:  10,
 	OffsetModeValueChecksVersion:   10,
 	MLDSA44SignaturesBlockVersion:  13,
 	DevFeeRemovalBlockVersion:      13,

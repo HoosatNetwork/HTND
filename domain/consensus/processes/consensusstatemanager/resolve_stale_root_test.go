@@ -370,9 +370,9 @@ func (h *staleRootHarness) check(step string) {
 // processing point virtual's selected parent. Before the fix the next ResolveVirtual moved virtual onto B's tip, whose
 // diff was relative to A, not to virtual; B's diff was read as virtual-relative and the last disqualified processing
 // point was left as a second root, so A's past lost the coin that only B spent and a block on A spending it was
-// disqualified. Since virtual falls back to the valid parents of a disqualified tip, the resolve ends on A's tip, whose
-// diff is relative to the disqualified processing point; TestResolveVirtualMovesOntoValidBranchTipWithDiffChild keeps
-// the move onto another branch's tip covered.
+// disqualified. The resolve now ends on the first UTXO-valid tip in DAGKnight tip order (A's tip or B's tip), with one
+// UTXO diff root either way, and a block on A spending the coin only B spent is valid and becomes virtual's selected
+// parent; TestResolveVirtualMovesOntoValidBranchTipWithDiffChild keeps the move onto another branch's tip covered.
 func TestResolveVirtualKeepsOneUTXODiffRootOverDisqualifiedSelectedParent(t *testing.T) {
 	h := newStaleRootHarness(t, "TestStaleRootDisqualifiedSelectedParent")
 	h.check("genesis")
@@ -401,19 +401,8 @@ func TestResolveVirtualKeepsOneUTXODiffRootOverDisqualifiedSelectedParent(t *tes
 	aOK := h.insert(h.build([]*externalapi.DomainHash{aBad}, nil, false), false)
 	h.check("A's invalid block and its child pending")
 
-	for step := 1; ; step++ {
-		if step > 8 {
-			t.Fatalf("ResolveVirtual did not finish in %d calls", step-1)
-		}
-		complete := h.resolve(1)
-		sp := virtualSelectedParent(t, h.tc)
-		t.Logf("ResolveVirtual(1) call %d: complete=%t, virtual selected parent %s (%s)", step, complete, sp,
-			blockStatus(t, h.tc, sp))
-		h.check(fmt.Sprintf("ResolveVirtual(1) call %d", step))
-		if complete {
-			break
-		}
-	}
+	tipsBeforeLastCall := h.resolveUntilComplete(1, 8)
+	h.check("resolved")
 	for hash, want := range map[*externalapi.DomainHash]externalapi.BlockStatus{
 		aBad: externalapi.StatusDisqualifiedFromChain,
 		aOK:  externalapi.StatusDisqualifiedFromChain,
@@ -422,7 +411,7 @@ func TestResolveVirtualKeepsOneUTXODiffRootOverDisqualifiedSelectedParent(t *tes
 			t.Fatalf("status of %s is %s, expected %s", hash, got, want)
 		}
 	}
-	h.expectSelectedParent("resolved", aTip)
+	h.expectSelectedParent("resolved", h.firstValidTipInDAGKnightOrder(tipsBeforeLastCall))
 
 	aSpend := h.insert(h.build([]*externalapi.DomainHash{aTip}, []*externalapi.DomainTransaction{spendCoin}, false), true)
 	if status := blockStatus(t, h.tc, aSpend); status != externalapi.StatusUTXOValid {
@@ -611,8 +600,9 @@ func TestUTXODiffRootInvariantOnRandomDAGs(t *testing.T) {
 }
 
 // randomStaleRootScenario with checkSelectedParent also allows invalid blocks from the first block on and asserts, after
-// every insertion that updates virtual and every completed ResolveVirtual, that virtual's selected parent is
-// heaviestValidBlock over all blocks and that no virtual parent is disqualified. Without it the random stream is
+// every insertion that updates virtual and every completed ResolveVirtual, that virtual's selected parent is UTXO-valid
+// and that no virtual parent is disqualified. It does not ask for the heaviest valid block: from block version 6 pending
+// tips are resolved in DAGKnight tip order, so virtual can end on a lighter valid block. Without it the random stream is
 // unchanged.
 func randomStaleRootScenario(t *testing.T, seed int64, blockCount int, checkSelectedParent bool) {
 	random := rand.New(rand.NewSource(seed))
@@ -626,7 +616,7 @@ func randomStaleRootScenario(t *testing.T, seed int64, blockCount int, checkSele
 		if !checkSelectedParent {
 			return
 		}
-		h.expectSelectedParent(step, h.heaviestValidBlock(all))
+		h.expectValidSelectedParent(step)
 		h.expectNoDisqualifiedVirtualParent(step)
 	}
 	coinbases := []*externalapi.DomainHash{}
