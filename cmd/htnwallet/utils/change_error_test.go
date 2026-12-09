@@ -41,3 +41,44 @@ func TestChangeKeyRetryUsesRPCReason(t *testing.T) {
 		t.Fatalf("the RPC status lost its message or change-key reason: %v", encoded)
 	}
 }
+
+func TestStandardMassRefusalStopsRetrying(t *testing.T) {
+	for _, message := range []string{
+		"the transaction spends 28 inputs and would have a mass of 134687, over the standard limit of 100000. It cannot be split",
+		"the change of 999770000 sompi would take the transaction to a mass of 100136, over the standard limit of 100000. Send a smaller amount",
+	} {
+		if !IsStandardMassExceeded(status.Error(codes.Unknown, message)) {
+			t.Errorf("an older daemon's over-mass refusal must stop the retry loop: %q", message)
+		}
+	}
+
+	rpcStatus, err := status.New(codes.FailedPrecondition, "different wording").WithDetails(
+		&errdetails.ErrorInfo{Domain: "htnwallet", Reason: "STANDARD_MASS_EXCEEDED"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wired := status.FromProto(rpcStatus.Proto()).Err()
+	if !IsStandardMassExceeded(wired) || IsMLDSA44ChangeKeyUnavailable(wired) {
+		t.Fatal("the daemon's over-mass reason must survive RPC encoding and stay distinct from the change-key reason")
+	}
+	encoded := StandardMassRPCError(errors.New("different wording"))
+	if status.Convert(encoded).Message() != "different wording" || !IsStandardMassExceeded(encoded) {
+		t.Fatalf("the RPC status lost its message or over-mass reason: %v", encoded)
+	}
+	if IsStandardMassExceeded(MLDSA44ChangeKeyRPCError(errors.New("x"))) {
+		t.Fatal("a missing change key is not an over-mass refusal")
+	}
+
+	for _, err := range []error{
+		nil,
+		errors.New("over the standard limit of 100000"),
+		status.Error(codes.Unknown, "invalid limit: over the standard limit of"),
+		status.Error(codes.Unknown, "Insufficient funds for send"),
+		status.Error(codes.Unavailable, "the transaction spends 28 inputs and would have a mass of 134687, over the standard limit of 100000."),
+		status.Error(codes.FailedPrecondition, "the transaction spends 28 inputs and would have a mass of 134687, over the standard limit of 100000."),
+	} {
+		if IsStandardMassExceeded(err) {
+			t.Errorf("error %v was classified as an over-mass refusal", err)
+		}
+	}
+}

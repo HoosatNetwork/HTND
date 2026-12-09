@@ -18,6 +18,7 @@ import (
 	"github.com/HoosatNetwork/HTND/v2/util"
 	"github.com/pkg/errors"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
@@ -36,6 +37,9 @@ func checkedUint64FromInt(value int) (uint64, error) {
 func (s *server) CreateUnsignedTransactions(_ context.Context, request *pb.CreateUnsignedTransactionsRequest) (
 	*pb.CreateUnsignedTransactionsResponse, error,
 ) {
+	if err := checkExactFromAddresses(request.ExactFromAddresses, request.From); err != nil {
+		return nil, err
+	}
 	s.lock.Lock()
 	defer s.lock.Unlock()
 
@@ -49,9 +53,13 @@ func (s *server) CreateUnsignedTransactions(_ context.Context, request *pb.Creat
 	}
 
 	send, err := s.createUnsignedTransactions(request.Address, request.Amount, request.IsSendAll,
-		request.From, request.UseExistingChangeAddress, request.Payload, limit)
-	if _, ok := err.(changeKeyUnavailableError); ok {
+		request.From, request.UseExistingChangeAddress, request.Payload, limit,
+		exactFromAddresses(request.ExactFromAddresses, request.From))
+	switch err.(type) {
+	case changeKeyUnavailableError:
 		return nil, utils.MLDSA44ChangeKeyRPCError(err)
+	case standardMassError:
+		return nil, utils.StandardMassRPCError(err)
 	}
 	if err != nil {
 		return nil, err
@@ -66,6 +74,9 @@ func (s *server) CreateUnsignedTransactions(_ context.Context, request *pb.Creat
 func (s *server) CreateUnsignedCompoundTransaction(ctx context.Context, request *pb.CreateUnsignedCompoundTransactionRequest) (
 	*pb.CreateUnsignedCompoundTransactionResponse, error,
 ) {
+	if err := checkExactFromAddresses(request.ExactFromAddresses, request.From); err != nil {
+		return nil, err
+	}
 	s.lock.Lock()
 	defer s.lock.Unlock()
 
@@ -78,7 +89,8 @@ func (s *server) CreateUnsignedCompoundTransaction(ctx context.Context, request 
 		limit = uint32(limit64)
 	}
 
-	unsignedTransactions, err := s.createUnsignedCompoundTransaction(ctx, request.Address, request.From, limit)
+	unsignedTransactions, err := s.createUnsignedCompoundTransaction(ctx, request.Address, request.From, limit,
+		exactFromAddresses(request.ExactFromAddresses, request.From))
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +98,7 @@ func (s *server) CreateUnsignedCompoundTransaction(ctx context.Context, request 
 	return &pb.CreateUnsignedCompoundTransactionResponse{UnsignedTransactions: unsignedTransactions}, nil
 }
 
-func (s *server) createUnsignedCompoundTransaction(ctx context.Context, address string, fromAddressesString []string, limit uint32) ([][]byte, error) {
+func (s *server) createUnsignedCompoundTransaction(ctx context.Context, address string, fromAddressesString []string, limit uint32, exact map[string]bool) ([][]byte, error) {
 	if !s.isSynced() {
 		return nil, errors.Errorf("wallet daemon is not synced yet, %s", s.formatSyncStateReport())
 	}
@@ -114,7 +126,7 @@ func (s *server) createUnsignedCompoundTransaction(ctx context.Context, address 
 		refreshed = true
 	}
 
-	selectedUTXOs, skipped, err := s.selectUTXOsForCompounding(ctx, fromAddresses, toAddress)
+	selectedUTXOs, skipped, err := s.selectUTXOsForCompounding(ctx, fromAddresses, toAddress, exact)
 	if err != nil && !refreshed && ctx.Err() == nil {
 		// The reused set may just have run out of coins this daemon has not already spent; only a
 		// fresh one can tell that apart from there being nothing left to compound.
@@ -122,7 +134,7 @@ func (s *server) createUnsignedCompoundTransaction(ctx context.Context, address 
 		if err != nil {
 			return nil, err
 		}
-		selectedUTXOs, skipped, err = s.selectUTXOsForCompounding(ctx, fromAddresses, toAddress)
+		selectedUTXOs, skipped, err = s.selectUTXOsForCompounding(ctx, fromAddresses, toAddress, exact)
 	}
 	if err != nil {
 		return nil, compoundErrorWithSkips(err, toAddress, skipped)
@@ -207,6 +219,21 @@ func (s *server) refreshCompoundUTXOs(limit uint32) error {
 	return nil
 }
 
+// withoutSmallest returns utxos without its lowest-value coin, leaving utxos itself unchanged. When a compound
+// cannot pay its flat fee or would leave a dust output, every input costs the same fee, so dropping the smallest
+// coin keeps the most value a subset of that size can have. Dropping the last one selected could refuse coins that
+// can pay: 13,000, 1,000 and 13,000 sompi cannot pay 30,000, and 13,000 with 1,000 cannot pay 20,000, while the two
+// 13,000 sompi coins can.
+func withoutSmallest(utxos []*libhtnwallet.UTXO) []*libhtnwallet.UTXO {
+	smallest := 0
+	for i, coin := range utxos {
+		if coin.UTXOEntry.Amount() < utxos[smallest].UTXOEntry.Amount() {
+			smallest = i
+		}
+	}
+	return append(utxos[:smallest:smallest], utxos[smallest+1:]...)
+}
+
 // Add this constant next to your others
 var targetCompoundInputs = 88
 
@@ -251,7 +278,7 @@ retrySubset:
 		for pass := 0; pass < 2; pass++ {
 			if totalValue <= fee {
 				// The coins cannot pay for themselves: try one fewer.
-				selectedUTXOs = selectedUTXOs[:len(selectedUTXOs)-1]
+				selectedUTXOs = withoutSmallest(selectedUTXOs)
 				continue retrySubset
 			}
 
@@ -282,7 +309,7 @@ retrySubset:
 				return nil, nil, err
 			}
 			if dust {
-				selectedUTXOs = selectedUTXOs[:len(selectedUTXOs)-1]
+				selectedUTXOs = withoutSmallest(selectedUTXOs)
 				continue retrySubset
 			}
 			log.Infof("Compounding %d HTN and paying %f fee", (totalValue-fee)/100_000_000, float64(fee)/float64(100_000_000))
@@ -323,6 +350,7 @@ retrySubset:
 }
 
 func (s *server) selectUTXOsForCompounding(ctx context.Context, fromAddresses []*walletAddress, toAddress util.Address,
+	exact map[string]bool,
 ) ([]*libhtnwallet.UTXO, int, error) {
 	// Bounded like GetBalance: the caller holds s.lock, and a canceled caller stops waiting.
 	dagInfoCtx, cancel := context.WithTimeout(ctx, maxAddressListingRPCTimeout)
@@ -331,7 +359,7 @@ func (s *server) selectUTXOsForCompounding(ctx context.Context, fromAddresses []
 	if err != nil {
 		return nil, 0, errors.Wrap(err, "failed to get DAG info")
 	}
-	return s.selectUTXOsForCompoundingAt(dagInfo.VirtualDAAScore, fromAddresses, toAddress)
+	return s.selectUTXOsForCompoundingAt(dagInfo.VirtualDAAScore, fromAddresses, toAddress, exact)
 }
 
 // indexCompoundP2SHAddresses derives the P2SH destinations covered by the wallet's public key
@@ -387,12 +415,13 @@ func (s *server) trackCompoundDestination(address util.Address) error {
 
 // selectUTXOsForCompoundingAt includes ML-DSA-44 inputs when the destination is verified or the
 // caller explicitly named source addresses. It reports the number excluded by that policy alone.
+// A non-nil exact limits the coins to those addresses (see exactFromAddresses).
 func (s *server) selectUTXOsForCompoundingAt(virtualDAAScore uint64, fromAddresses []*walletAddress,
-	toAddress util.Address,
+	toAddress util.Address, exact map[string]bool,
 ) ([]*libhtnwallet.UTXO, int, error) {
 	eligible := func(coin *walletUTXO) bool {
 		if (len(fromAddresses) != 0 && !walletAddressesContain(fromAddresses, coin.address)) ||
-			!s.isUTXOSpendable(coin, virtualDAAScore) {
+			!s.coinOnExactAddress(coin, exact) || !s.isUTXOSpendable(coin, virtualDAAScore) {
 			return false
 		}
 		if broadcastTime, ok := s.usedOutpoints[*coin.Outpoint]; ok {
@@ -459,10 +488,13 @@ func (s *server) selectUTXOsForCompoundingAt(virtualDAAScore uint64, fromAddress
 		return nil, skipped, errors.New("need at least 2 UTXOs to compound")
 	}
 	fee := uint64(len(selectedUTXOs)) * feePerInput
-	// Like the builder, drop the last input while the coins cannot pay their flat fee.
+	// Like the builder, drop the smallest input while the coins cannot pay their flat fee.
 	for totalValue <= fee && len(selectedUTXOs) > 2 {
-		totalValue -= selectedUTXOs[len(selectedUTXOs)-1].UTXOEntry.Amount()
-		selectedUTXOs = selectedUTXOs[:len(selectedUTXOs)-1]
+		selectedUTXOs = withoutSmallest(selectedUTXOs)
+		totalValue = 0
+		for _, selectedUTXO := range selectedUTXOs {
+			totalValue += selectedUTXO.UTXOEntry.Amount()
+		}
 		fee -= feePerInput
 	}
 	if totalValue <= fee {
@@ -471,7 +503,7 @@ func (s *server) selectUTXOsForCompoundingAt(virtualDAAScore uint64, fromAddress
 	return selectedUTXOs, skipped, nil
 }
 
-func (s *server) createUnsignedTransactions(address string, amount uint64, isSendAll bool, fromAddressesString []string, useExistingChangeAddress bool, payload []byte, limit uint32) (*preparedSend, error) {
+func (s *server) createUnsignedTransactions(address string, amount uint64, isSendAll bool, fromAddressesString []string, useExistingChangeAddress bool, payload []byte, limit uint32, exact map[string]bool) (*preparedSend, error) {
 	if !s.isSynced() {
 		return nil, errors.Errorf("wallet daemon is not synced yet, %s", s.formatSyncStateReport())
 	}
@@ -494,7 +526,7 @@ func (s *server) createUnsignedTransactions(address string, amount uint64, isSen
 	}
 
 	return s.buildSendTransaction(toAddress, amount, isSendAll, fromAddressesString, useExistingChangeAddress, payload,
-		dagInfo.VirtualDAAScore)
+		dagInfo.VirtualDAAScore, exact)
 }
 
 // buildSendTransaction selects the coins for a send and builds the unsigned transaction.
@@ -513,7 +545,7 @@ func (s *server) createUnsignedTransactions(address string, amount uint64, isSen
 // post-quantum protection without the user having asked for that. The only exception is a change
 // address the user named: with useExistingChangeAddress, the first eligible address in from.
 func (s *server) buildSendTransaction(toAddress util.Address, amount uint64, isSendAll bool,
-	from []string, useExistingChangeAddress bool, payload []byte, virtualDAAScore uint64,
+	from []string, useExistingChangeAddress bool, payload []byte, virtualDAAScore uint64, exact map[string]bool,
 ) (*preparedSend, error) {
 	// The amount comes unchecked from the request. Near the uint64 limit, amount + fee wrapped to a
 	// small number that the funds check accepted.
@@ -558,7 +590,7 @@ func (s *server) buildSendTransaction(toAddress util.Address, amount uint64, isS
 		}
 	}
 
-	coins := s.spendableUTXOsLargestFirst(fromAddresses, virtualDAAScore)
+	coins := s.spendableUTXOsLargestFirst(fromAddresses, virtualDAAScore, exact)
 	transactions, err := s.buildSendWithCoins(toAddress, amount, isSendAll, useExistingChangeAddress,
 		namedChange, namedChangePath, payload, coins)
 	if isSendAll || len(from) != 0 {
@@ -827,15 +859,15 @@ func (s *server) sortUTXOsByAmountDescending() {
 }
 
 // spendableUTXOsLargestFirst returns the coins a send may spend, largest first: the ones at
-// fromAddresses (all addresses if nil) that are old enough at virtualDAAScore and that this daemon has
-// not already spent.
-func (s *server) spendableUTXOsLargestFirst(fromAddresses []*walletAddress, virtualDAAScore uint64) []*walletUTXO {
+// fromAddresses (all addresses if nil), and on exact if it is not nil, that are old enough at
+// virtualDAAScore and that this daemon has not already spent.
+func (s *server) spendableUTXOsLargestFirst(fromAddresses []*walletAddress, virtualDAAScore uint64, exact map[string]bool) []*walletUTXO {
 	s.sortUTXOsByAmountDescending()
 
 	var spendable []*walletUTXO
 	for _, utxo := range s.utxosSortedByAmount {
 		if (fromAddresses != nil && !walletAddressesContain(fromAddresses, utxo.address)) ||
-			!s.isUTXOSpendable(utxo, virtualDAAScore) {
+			!s.coinOnExactAddress(utxo, exact) || !s.isUTXOSpendable(utxo, virtualDAAScore) {
 			continue
 		}
 
@@ -887,6 +919,38 @@ func anyInputIsMLDSA44(selectedUTXOs []*libhtnwallet.UTXO) bool {
 		}
 	}
 	return false
+}
+
+// checkExactFromAddresses refuses exactFromAddresses without from addresses: an empty list would otherwise mean
+// the whole wallet, the opposite of what the field asks for.
+func checkExactFromAddresses(exactOnly bool, from []string) error {
+	if exactOnly && len(from) == 0 {
+		return status.Error(codes.InvalidArgument, "exactFromAddresses needs at least one from address")
+	}
+	return nil
+}
+
+// exactFromAddresses returns the from addresses as a set when the request set exactFromAddresses, and nil
+// otherwise. A from address resolves to its derivation path, which the key's three secp256k1 address forms share,
+// so a caller that showed the user only some of those forms asks that coins on the others stay where they are.
+func exactFromAddresses(exactOnly bool, from []string) map[string]bool {
+	if !exactOnly || len(from) == 0 {
+		return nil
+	}
+	exact := make(map[string]bool, len(from))
+	for _, address := range from {
+		exact[address] = true
+	}
+	return exact
+}
+
+// coinOnExactAddress reports whether coin's script pays one of the addresses in exact; any coin passes a nil exact.
+func (s *server) coinOnExactAddress(coin *walletUTXO, exact map[string]bool) bool {
+	if exact == nil {
+		return true
+	}
+	_, address, err := txscript.ExtractScriptPubKeyAddress(coin.UTXOEntry.ScriptPublicKey(), s.params)
+	return err == nil && address != nil && exact[address.String()]
 }
 
 func walletAddressesContain(addresses []*walletAddress, contain *walletAddress) bool {

@@ -138,7 +138,10 @@ func vote(conf *voteConfig) error {
 		return err
 	}
 	defer tearDown()
+	return voteWithClient(conf, keysFile, daemonClient)
+}
 
+func voteWithClient(conf *voteConfig, keysFile *keys.File, daemonClient pb.HtnwalletdClient) error {
 	ctx, cancel := context.WithTimeout(context.Background(), daemonTimeout)
 	defer cancel()
 
@@ -172,7 +175,7 @@ retry:
 			Payload:                  payloadBytes,
 		})
 		if err != nil {
-			if utils.IsMLDSA44ChangeKeyUnavailable(err) {
+			if utils.IsMLDSA44ChangeKeyUnavailable(err) || utils.IsStandardMassExceeded(err) {
 				return err
 			}
 			if strings.Contains(err.Error(), "Insufficient funds for send") {
@@ -181,7 +184,7 @@ retry:
 				time.Sleep(retryDelay)
 				attempt--
 			} else {
-				fmt.Printf("Failed to create unsigned transactions after %d attempts: %s\n", attempt, err)
+				fmt.Printf("Failed to create unsigned transactions after %d attempts: %s\n", attempt+1, err)
 				time.Sleep(retryDelay)
 			}
 			continue retry
@@ -203,7 +206,7 @@ retry:
 		for i, unsignedTransaction := range createUnsignedTransactionsResponse.UnsignedTransactions {
 			signedTransaction, err := libhtnwallet.SignWithImportedKeys(conf.NetParams(), mnemonics, importedKeys, unsignedTransaction, keysFile.ECDSA)
 			if err != nil {
-				fmt.Printf("Failed to sign unsigned transactions after %d attempts: %s\n", attempt, err)
+				fmt.Printf("Failed to sign unsigned transactions after %d attempts: %s\n", attempt+1, err)
 				time.Sleep(retryDelay)
 				continue retry
 			}

@@ -246,8 +246,12 @@ type CreateUnsignedTransactionsRequest struct {
 	IsSendAll                bool                   `protobuf:"varint,5,opt,name=isSendAll,proto3" json:"isSendAll,omitempty"`
 	Payload                  []byte                 `protobuf:"bytes,6,opt,name=payload,proto3" json:"payload,omitempty"`
 	Limit                    *string                `protobuf:"bytes,7,opt,name=limit,proto3,oneof" json:"limit,omitempty"`
-	unknownFields            protoimpl.UnknownFields
-	sizeCache                protoimpl.SizeCache
+	// Spend only coins whose script pays one of the from addresses itself. Without it, a from address
+	// selects every coin at its derivation path, which a key's P2PK, P2PKH and P2SH forms share.
+	// Older daemons ignore this field.
+	ExactFromAddresses bool `protobuf:"varint,8,opt,name=exactFromAddresses,proto3" json:"exactFromAddresses,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *CreateUnsignedTransactionsRequest) Reset() {
@@ -329,6 +333,13 @@ func (x *CreateUnsignedTransactionsRequest) GetLimit() string {
 	return ""
 }
 
+func (x *CreateUnsignedTransactionsRequest) GetExactFromAddresses() bool {
+	if x != nil {
+		return x.ExactFromAddresses
+	}
+	return false
+}
+
 type CreateUnsignedTransactionsResponse struct {
 	state                protoimpl.MessageState `protogen:"open.v1"`
 	UnsignedTransactions [][]byte               `protobuf:"bytes,1,rep,name=unsignedTransactions,proto3" json:"unsignedTransactions,omitempty"`
@@ -379,8 +390,12 @@ type CreateUnsignedCompoundTransactionRequest struct {
 	From                     []string               `protobuf:"bytes,2,rep,name=from,proto3" json:"from,omitempty"`
 	UseExistingChangeAddress bool                   `protobuf:"varint,3,opt,name=useExistingChangeAddress,proto3" json:"useExistingChangeAddress,omitempty"`
 	Limit                    *string                `protobuf:"bytes,4,opt,name=limit,proto3,oneof" json:"limit,omitempty"`
-	unknownFields            protoimpl.UnknownFields
-	sizeCache                protoimpl.SizeCache
+	// Spend only coins whose script pays one of the from addresses itself. Without it, a from address
+	// selects every coin at its derivation path, which a key's P2PK, P2PKH and P2SH forms share.
+	// Older daemons ignore this field.
+	ExactFromAddresses bool `protobuf:"varint,5,opt,name=exactFromAddresses,proto3" json:"exactFromAddresses,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *CreateUnsignedCompoundTransactionRequest) Reset() {
@@ -439,6 +454,13 @@ func (x *CreateUnsignedCompoundTransactionRequest) GetLimit() string {
 		return *x.Limit
 	}
 	return ""
+}
+
+func (x *CreateUnsignedCompoundTransactionRequest) GetExactFromAddresses() bool {
+	if x != nil {
+		return x.ExactFromAddresses
+	}
+	return false
 }
 
 type CreateUnsignedCompoundTransactionResponse struct {
@@ -1685,7 +1707,7 @@ const file_htnwalletd_proto_rawDesc = "" +
 	"\x0fAddressBalances\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x1c\n" +
 	"\tavailable\x18\x02 \x01(\x04R\tavailable\x12\x18\n" +
-	"\apending\x18\x03 \x01(\x04R\apending\"\x82\x02\n" +
+	"\apending\x18\x03 \x01(\x04R\apending\"\xb2\x02\n" +
 	"!CreateUnsignedTransactionsRequest\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x16\n" +
 	"\x06amount\x18\x02 \x01(\x04R\x06amount\x12\x12\n" +
@@ -1693,15 +1715,17 @@ const file_htnwalletd_proto_rawDesc = "" +
 	"\x18useExistingChangeAddress\x18\x04 \x01(\bR\x18useExistingChangeAddress\x12\x1c\n" +
 	"\tisSendAll\x18\x05 \x01(\bR\tisSendAll\x12\x18\n" +
 	"\apayload\x18\x06 \x01(\fR\apayload\x12\x19\n" +
-	"\x05limit\x18\a \x01(\tH\x00R\x05limit\x88\x01\x01B\b\n" +
+	"\x05limit\x18\a \x01(\tH\x00R\x05limit\x88\x01\x01\x12.\n" +
+	"\x12exactFromAddresses\x18\b \x01(\bR\x12exactFromAddressesB\b\n" +
 	"\x06_limit\"X\n" +
 	"\"CreateUnsignedTransactionsResponse\x122\n" +
-	"\x14unsignedTransactions\x18\x01 \x03(\fR\x14unsignedTransactions\"\xb9\x01\n" +
+	"\x14unsignedTransactions\x18\x01 \x03(\fR\x14unsignedTransactions\"\xe9\x01\n" +
 	"(CreateUnsignedCompoundTransactionRequest\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x12\n" +
 	"\x04from\x18\x02 \x03(\tR\x04from\x12:\n" +
 	"\x18useExistingChangeAddress\x18\x03 \x01(\bR\x18useExistingChangeAddress\x12\x19\n" +
-	"\x05limit\x18\x04 \x01(\tH\x00R\x05limit\x88\x01\x01B\b\n" +
+	"\x05limit\x18\x04 \x01(\tH\x00R\x05limit\x88\x01\x01\x12.\n" +
+	"\x12exactFromAddresses\x18\x05 \x01(\bR\x12exactFromAddressesB\b\n" +
 	"\x06_limit\"_\n" +
 	")CreateUnsignedCompoundTransactionResponse\x122\n" +
 	"\x14unsignedTransactions\x18\x01 \x03(\fR\x14unsignedTransactions\"q\n" +

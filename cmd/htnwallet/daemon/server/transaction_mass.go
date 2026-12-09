@@ -10,6 +10,7 @@ import (
 	"github.com/HoosatNetwork/HTND/v2/cmd/htnwallet/libhtnwallet/serialization"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/model/externalapi"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/utils/txscript"
+	"github.com/HoosatNetwork/HTND/v2/domain/dagconfig"
 	"github.com/HoosatNetwork/HTND/v2/domain/miningmanager/mempool"
 	"github.com/HoosatNetwork/HTND/v2/util"
 	"github.com/HoosatNetwork/HTND/v2/util/txmass"
@@ -34,7 +35,11 @@ func checkedUint32FromInt(value int) (uint32, error) {
 // minimumRelayFee returns the least fee, in sompi, that nodes relay a transaction of the given signed
 // mass for: the same rule as the mempool's, at its default minimum relay fee (sompi per 1000 mass).
 func (s *server) minimumRelayFee(mass uint64) uint64 {
-	rate := uint64(mempool.DefaultConfig(s.params).MinimumRelayTransactionFee)
+	return minimumRelayFee(s.params, mass)
+}
+
+func minimumRelayFee(params *dagconfig.Params, mass uint64) uint64 {
+	rate := uint64(mempool.DefaultConfig(params).MinimumRelayTransactionFee)
 	fee := mass * rate / 1000
 	if fee == 0 && rate > 0 {
 		fee = rate
@@ -98,9 +103,29 @@ func checkStandardMass(inputCount int, mass uint64) error {
 }
 
 func (s *server) estimateMassAfterSignatures(transaction *serialization.PartiallySignedTransaction) (uint64, error) {
+	return estimateMassAfterSignatures(s.txMassCalculator, s.keysFile.ECDSA, s.keysFile.MinimumSignatures, transaction)
+}
+
+// PaymentFee returns the fee the wallet daemon pays for a payment-only transaction (a compound, or a send
+// without change): feePerInput per input, or the relay minimum for the transaction's signed mass if that is
+// more. A client that signs what the daemon returns can check the fee against it without trusting the daemon.
+func PaymentFee(params *dagconfig.Params, ecdsa bool, minimumSignatures uint32,
+	transaction *serialization.PartiallySignedTransaction,
+) (uint64, error) {
+	calculator := txmass.NewCalculator(params.MassPerTxByte, params.MassPerScriptPubKeyByte, params.MassPerSigOp)
+	mass, err := estimateMassAfterSignatures(calculator, ecdsa, minimumSignatures, transaction)
+	if err != nil {
+		return 0, err
+	}
+	return max(feePerInput*uint64(len(transaction.Tx.Inputs)), minimumRelayFee(params, mass)), nil
+}
+
+func estimateMassAfterSignatures(calculator *txmass.Calculator, ecdsa bool, minimumSignatures uint32,
+	transaction *serialization.PartiallySignedTransaction,
+) (uint64, error) {
 	transaction = transaction.Clone()
 	var signatureSize uint64
-	if s.keysFile.ECDSA {
+	if ecdsa {
 		signatureSize = secp256k1.SerializedECDSASignatureSize
 	} else {
 		signatureSize = secp256k1.SerializedSchnorrSignatureSize
@@ -122,7 +147,7 @@ func (s *server) estimateMassAfterSignatures(transaction *serialization.Partiall
 			if err != nil {
 				return 0, err
 			}
-			if index >= s.keysFile.MinimumSignatures {
+			if index >= minimumSignatures {
 				break
 			}
 			pubKeyPair.Signature = make([]byte, signatureSize+1) // +1 for SigHashType
@@ -130,10 +155,10 @@ func (s *server) estimateMassAfterSignatures(transaction *serialization.Partiall
 		transaction.Tx.Inputs[i].SigOpCount = byte(len(input.PubKeySignaturePairs))
 	}
 
-	transactionWithSignatures, err := libhtnwallet.ExtractTransactionDeserialized(transaction, s.keysFile.ECDSA)
+	transactionWithSignatures, err := libhtnwallet.ExtractTransactionDeserialized(transaction, ecdsa)
 	if err != nil {
 		return 0, err
 	}
 
-	return s.txMassCalculator.CalculateTransactionMass(transactionWithSignatures), nil
+	return calculator.CalculateTransactionMass(transactionWithSignatures), nil
 }

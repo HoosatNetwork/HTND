@@ -2,6 +2,7 @@ package keys
 
 import (
 	"bytes"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -39,6 +40,17 @@ func TestMLDSA44CosignerKeyExchange(t *testing.T) {
 	bob := newTestFile(t, filepath.Join(dir, "bob.json"), 2)
 	bob.ExtendedPublicKeys = extendedPublicKeys
 	bob.MLDSA44Cosigners = map[string]*MLDSA44KeyPool{bobKey: bobPool}
+	// Each test file has one mnemonic; CosignerIndex says which key it backs.
+	for _, w := range []struct {
+		file *File
+		key  string
+	}{{alice, aliceKey}, {bob, bobKey}} {
+		index, err := libhtnwallet.MinimumCosignerIndex([]string{w.key}, extendedPublicKeys)
+		if err != nil {
+			t.Fatalf("MinimumCosignerIndex: %+v", err)
+		}
+		w.file.CosignerIndex = index
+	}
 
 	if _, err := alice.MLDSA44MultiSigPublicKeyHashes(libhtnwallet.ExternalKeychain, 1); err == nil {
 		t.Fatalf("resolved a multisig address before the other cosigner's keys were imported")
@@ -149,5 +161,47 @@ func TestMLDSA44KeyPoolRoundTrips(t *testing.T) {
 	}
 	if _, ok := legacy.MLDSA44.PublicKeyHash(libhtnwallet.ExternalKeychain, 0); ok {
 		t.Fatalf("a missing pool answered for index 0")
+	}
+}
+
+// TestOwnsAddressAtPaths pins which daemon paths OwnsAddressAt accepts: the receive and change chains only, in the
+// canonical form, with secp256k1 addresses at any index and ML-DSA-44 ones inside the key pool.
+func TestOwnsAddressAtPaths(t *testing.T) {
+	params := &dagconfig.MainnetParams
+	file, err := NewFileFromMnemonic(params, "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	external, err := libhtnwallet.MLDSA44Address(params, file.MLDSA44.ExternalPublicKeyHashes[5])
+	if err != nil {
+		t.Fatal(err)
+	}
+	internal, err := libhtnwallet.MLDSA44ScriptHashAddress(params, file.MLDSA44.InternalPublicKeyHashes[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := len(file.MLDSA44.ExternalPublicKeyHashes)
+	high := fmt.Sprintf("m/0/%d", pool+1000)
+	classical, err := libhtnwallet.Address(params, file.ExtendedPublicKeys, 1, high, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		path, address string
+		want          bool
+	}{
+		{"m/0/5", external.String(), true},
+		{"m/1/1", internal.String(), true},
+		{high, classical.String(), true},
+		{"m/2/5", external.String(), false},
+		{"m/0/5/0", external.String(), false},
+		{"m/00/5", external.String(), false},
+		{"m/0/+5", external.String(), false},
+		{"m/0/4294967301", external.String(), false},
+		{fmt.Sprintf("m/0/%d", pool), external.String(), false},
+	} {
+		if owned, err := file.OwnsAddressAt(params, test.path, test.address); err != nil || owned != test.want {
+			t.Errorf("%s at %s: owned %v, %v; want %v", test.address, test.path, owned, err, test.want)
+		}
 	}
 }

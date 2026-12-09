@@ -51,7 +51,7 @@ func TestCompoundKeepsMLDSA44CoinsOutOfOtherAddresses(t *testing.T) {
 	// selected returns how many ML-DSA-44 and how many other coins a compound to toAddress takes.
 	selected := func(t *testing.T, toAddress util.Address, fromAddresses []*walletAddress) (mldsa44, other, leftOut int) {
 		t.Helper()
-		coins, leftOut, err := w.s.selectUTXOsForCompoundingAt(feeTestVirtualDAAScore, fromAddresses, toAddress)
+		coins, leftOut, err := w.s.selectUTXOsForCompoundingAt(feeTestVirtualDAAScore, fromAddresses, toAddress, nil)
 		if err != nil {
 			t.Fatalf("selectUTXOsForCompoundingAt: %+v", err)
 		}
@@ -91,7 +91,7 @@ func TestCompoundKeepsMLDSA44CoinsOutOfOtherAddresses(t *testing.T) {
 	// With only ML-DSA-44 coins there is nothing to compound into a secp256k1 address, and the error
 	// path reports how many coins were passed over.
 	w.fund(t, coinSpec{ml, 60_000_000}, coinSpec{ml, 1_500_000})
-	_, leftOut, err := w.s.selectUTXOsForCompoundingAt(feeTestVirtualDAAScore, nil, w.address(t, schnorr))
+	_, leftOut, err := w.s.selectUTXOsForCompoundingAt(feeTestVirtualDAAScore, nil, w.address(t, schnorr), nil)
 	if err == nil || leftOut != 2 {
 		t.Fatalf("got err %v and %d coins left out, want a refusal and 2", err, leftOut)
 	}
@@ -137,7 +137,7 @@ func TestCompoundRecognizesUnscannedOwnedMLDSA44P2SH(t *testing.T) {
 			}
 			input := &walletAddress{index: 1, keyChain: libhtnwallet.ExternalKeychain, mldsa44: true}
 			w.fund(t, coinSpec{input, 12_000_000}, coinSpec{input, 3_000_000})
-			selected, skipped, err := w.s.selectUTXOsForCompoundingAt(feeTestVirtualDAAScore, nil, destination)
+			selected, skipped, err := w.s.selectUTXOsForCompoundingAt(feeTestVirtualDAAScore, nil, destination, nil)
 			if err != nil || len(selected) != 2 || skipped != 0 {
 				t.Fatalf("unscanned ML-DSA-44 destination selected %d, skipped %d with %v", len(selected), skipped, err)
 			}
@@ -163,7 +163,7 @@ func TestCompoundSkipCountExcludesUnavailableCoins(t *testing.T) {
 	immature := w.s.utxosSortedByAmount[5]
 	immature.UTXOEntry = utxo.NewUTXOEntry(immature.UTXOEntry.Amount(), immature.UTXOEntry.ScriptPublicKey(), true, 1)
 
-	coins, skipped, err := w.s.selectUTXOsForCompoundingAt(feeTestVirtualDAAScore, nil, w.address(t, schnorr))
+	coins, skipped, err := w.s.selectUTXOsForCompoundingAt(feeTestVirtualDAAScore, nil, w.address(t, schnorr), nil)
 	if err != nil || len(coins) != 2 || skipped != 1 {
 		t.Fatalf("selected %d, skipped %d with %v, want two classical coins and one otherwise eligible ML-DSA-44 coin", len(coins), skipped, err)
 	}
@@ -187,7 +187,7 @@ func TestCompoundDustErrorIncludesMLDSA44SkipReason(t *testing.T) {
 		{"foreign P2SH", foreignP2SH, "could not be verified as an ML-DSA-44 address"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			selected, skipped, err := w.s.selectUTXOsForCompoundingAt(feeTestVirtualDAAScore, nil, tt.destination)
+			selected, skipped, err := w.s.selectUTXOsForCompoundingAt(feeTestVirtualDAAScore, nil, tt.destination, nil)
 			if err != nil || len(selected) != 2 || skipped != 1 {
 				t.Fatalf("selected %d, skipped %d with %v, want two classical coins and one skip", len(selected), skipped, err)
 			}
@@ -225,7 +225,7 @@ func TestCompoundTracksUnscannedOwnedP2SH(t *testing.T) {
 	ml := &walletAddress{index: 1, keyChain: libhtnwallet.ExternalKeychain, mldsa44: true}
 	w.fund(t, coinSpec{ml, 12_000_000}, coinSpec{ml, 3_000_000})
 
-	selected, skipped, err := w.s.selectUTXOsForCompoundingAt(feeTestVirtualDAAScore, nil, destination)
+	selected, skipped, err := w.s.selectUTXOsForCompoundingAt(feeTestVirtualDAAScore, nil, destination, nil)
 	if err != nil || len(selected) != 2 || skipped != 0 {
 		t.Fatalf("selected %d, skipped %d with %v", len(selected), skipped, err)
 	}
@@ -268,7 +268,7 @@ func TestCompoundRepeatedUnknownP2SHDoesNotWalkKeyPools(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w.fund(t, tc.coins...)
 			allocs := testing.AllocsPerRun(3, func() {
-				selected, skipped, err := w.s.selectUTXOsForCompoundingAt(feeTestVirtualDAAScore, nil, destination)
+				selected, skipped, err := w.s.selectUTXOsForCompoundingAt(feeTestVirtualDAAScore, nil, destination, nil)
 				if err != nil || len(selected) != 2 || skipped != tc.skipped {
 					t.Fatalf("selected %d, skipped %d with %v", len(selected), skipped, err)
 				}
@@ -307,7 +307,7 @@ func TestCompoundSuccessSetsSkipTrailer(t *testing.T) {
 	ml := &walletAddress{index: 1, keyChain: libhtnwallet.ExternalKeychain, mldsa44: true}
 	w.fund(t, coinSpec{schnorr, 12_000_000}, coinSpec{schnorr, 3_000_000}, coinSpec{ml, 6_000_000})
 	destination := w.address(t, schnorr)
-	selected, skipped, err := w.s.selectUTXOsForCompoundingAt(feeTestVirtualDAAScore, nil, destination)
+	selected, skipped, err := w.s.selectUTXOsForCompoundingAt(feeTestVirtualDAAScore, nil, destination, nil)
 	if err != nil || len(selected) != 2 || skipped != 1 {
 		t.Fatalf("selected %d, skipped %d with %v", len(selected), skipped, err)
 	}
@@ -344,7 +344,7 @@ func TestCanceledCompoundReservesNothing(t *testing.T) {
 		node.virtualDAAScore.Store(feeTestVirtualDAAScore)
 		connectCoinNode(t, w.s, node)
 
-		_, err := w.s.createUnsignedCompoundTransaction(ctx, address.String(), nil, 10000)
+		_, err := w.s.createUnsignedCompoundTransaction(ctx, address.String(), nil, 10000, nil)
 		if status.Code(err) != codes.Canceled || len(w.s.usedOutpoints) != 0 {
 			t.Fatalf("canceled compound returned %v and reserved %d inputs", err, len(w.s.usedOutpoints))
 		}
@@ -359,7 +359,7 @@ func TestCanceledCompoundReservesNothing(t *testing.T) {
 			mldsa44: true, mldsa44Form: libhtnwallet.MLDSA44AddressFormP2SH})
 		w.s.usedOutpoints = make(map[externalapi.DomainOutpoint]time.Time)
 		w.fund(t, coinSpec{schnorr, 12_000_000}, coinSpec{schnorr, 3_000_000})
-		selected, skipped, err := w.s.selectUTXOsForCompoundingAt(feeTestVirtualDAAScore, nil, destination)
+		selected, skipped, err := w.s.selectUTXOsForCompoundingAt(feeTestVirtualDAAScore, nil, destination, nil)
 		if err != nil || len(selected) != 2 {
 			t.Fatalf("selected %d with %v", len(selected), err)
 		}

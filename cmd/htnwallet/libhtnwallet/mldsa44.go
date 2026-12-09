@@ -1,6 +1,7 @@
 package libhtnwallet
 
 import (
+	"bytes"
 	"fmt"
 	"slices"
 
@@ -81,6 +82,27 @@ func MLDSA44DerivationPath(keychain uint8, index uint32) string {
 // selects the mnemonic's multisig cosigner keys rather than its single-sig keys.
 func MLDSA44KeyFromMnemonic(mnemonic string, derivationPath string, multisig bool) (*mldsa44.PublicKey, *mldsa44.PrivateKey, error) {
 	return mldsa44KeyFromBIP39Seed(mldsa44BIP39Seed(mnemonic), derivationPath, multisig)
+}
+
+// MLDSA44CheckOwnership checks that the single-sig key at derivationPath owns publicKeyHash
+// and can sign and verify a local test message. No transaction is signed or sent.
+func MLDSA44CheckOwnership(mnemonic, derivationPath string, publicKeyHash []byte) error {
+	publicKey, privateKey, err := MLDSA44KeyFromMnemonic(mnemonic, derivationPath, false)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(util.HashBlake2b(publicKey.Bytes()), publicKeyHash) {
+		return errors.New("the mnemonic's ML-DSA-44 key does not match the address hash")
+	}
+	message := []byte("htnwallet protect ownership check")
+	signature := make([]byte, mldsa44.SignatureSize)
+	if err := mldsa44.SignTo(privateKey, message, nil, true, signature); err != nil {
+		return errors.Wrap(err, "ML-DSA-44 ownership signing failed")
+	}
+	if !mldsa44.Verify(publicKey, message, nil, signature) {
+		return errors.New("ML-DSA-44 ownership signature did not verify")
+	}
+	return nil
 }
 
 // MLDSA44PublicKeyHashes returns the BLAKE2b-256 hashes of the ML-DSA-44 public keys at indexes

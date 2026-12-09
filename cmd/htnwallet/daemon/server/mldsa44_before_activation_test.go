@@ -42,7 +42,7 @@ func TestMLDSA44CoinsWaitForActivation(t *testing.T) {
 	destination := w.address(t, &walletAddress{index: 3, keyChain: libhtnwallet.ExternalKeychain})
 	w.s.addressSet[w.address(t, ml).String()] = ml
 	send := func(amount uint64, from []string, virtualDAAScore uint64) (sentTransactionInputs, error) {
-		transactions, err := w.s.buildSendTransaction(destination, amount, false, from, true, nil, virtualDAAScore)
+		transactions, err := w.s.buildSendTransaction(destination, amount, false, from, true, nil, virtualDAAScore, nil)
 		if err != nil {
 			return sentTransactionInputs{}, err
 		}
@@ -211,7 +211,7 @@ func TestCompoundLeavesMLDSA44CoinsUntilActivation(t *testing.T) {
 		t.Helper()
 		node.virtualDAAScore.Store(virtualDAAScore)
 		s.usedOutpoints = map[externalapi.DomainOutpoint]time.Time{}
-		transactions, err := s.createUnsignedCompoundTransaction(t.Context(), destination, nil, 10000)
+		transactions, err := s.createUnsignedCompoundTransaction(t.Context(), destination, nil, 10000, nil)
 		if err != nil {
 			t.Fatalf("createUnsignedCompoundTransaction at DAA %d: %+v", virtualDAAScore, err)
 		}
@@ -266,7 +266,7 @@ func TestSendExistingChangeSkipsInactiveMLDSA44Address(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			txs, err := w.s.buildSendTransaction(destination, 200_000_000, false,
-				[]string{w.address(t, ml).String(), w.address(t, schnorr).String()}, true, nil, tc.score)
+				[]string{w.address(t, ml).String(), w.address(t, schnorr).String()}, true, nil, tc.score, nil)
 			if err != nil {
 				t.Fatalf("buildSendTransaction: %v", err)
 			}

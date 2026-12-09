@@ -12,6 +12,7 @@ import (
 	"github.com/HoosatNetwork/HTND/v2/cmd/htnwallet/keys"
 	"github.com/HoosatNetwork/HTND/v2/cmd/htnwallet/libhtnwallet"
 	"github.com/HoosatNetwork/HTND/v2/cmd/htnwallet/libhtnwallet/serialization"
+	"github.com/HoosatNetwork/HTND/v2/cmd/htnwallet/utils"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/model/externalapi"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/utils/txscript"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/utils/utxo"
@@ -586,8 +587,8 @@ func TestSendMassLimitBoundary(t *testing.T) {
 		t.Errorf("at the limit: mass %d, fee %d; want mass 100000 and fee at least 100000", at.mass, at.fee)
 	}
 	_, err := w.send(address, 0, true, nil, true, make([]byte, payloadLen+1))
-	if err == nil || !strings.Contains(err.Error(), "standard limit") {
-		t.Errorf("mass 100,001: got %v, want the standard-limit refusal", err)
+	if err == nil || !strings.Contains(err.Error(), "standard limit") || !utils.IsStandardMassExceeded(err) {
+		t.Errorf("mass 100,001: got %v, want the standard-limit refusal that stops send from retrying", err)
 	}
 }
 
@@ -682,8 +683,8 @@ func TestSendRefusesChangeThatDoesNotFit(t *testing.T) {
 		coins = append(coins, same(schnorr, repeat(coin, 3)...)...)
 		w.fund(t, coins...)
 		_, err := w.send(w.address(t, p2sh), 22*coin, false, nil, true, nil)
-		if err == nil || !strings.Contains(err.Error(), "standard limit") {
-			t.Fatalf("got %v, want a refusal naming the standard mass limit", err)
+		if err == nil || !strings.Contains(err.Error(), "standard limit") || !utils.IsStandardMassExceeded(err) {
+			t.Fatalf("got %v, want a refusal naming the standard mass limit that stops send from retrying", err)
 		}
 	})
 
