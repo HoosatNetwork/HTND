@@ -31,7 +31,7 @@ func balance(conf *balanceConfig) error {
 		pendingSuffix = ""
 		println("Address                                                                       Available              Pending")
 		println("------------------------------------------------------------------------------------------------------------")
-		for _, addressBalance := range response.AddressBalances {
+		for _, addressBalance := range addressesWithBalance(response.AddressBalances) {
 			fmt.Printf("%s %s %s\n", addressBalance.Address, utils.FomatHSAT(addressBalance.Available), utils.FomatHSAT(addressBalance.Pending))
 		}
 		println("------------------------------------------------------------------------------------------------------------")
@@ -40,4 +40,17 @@ func balance(conf *balanceConfig) error {
 	fmt.Printf("Total balance, HTN %s  %s%s\n", utils.FomatHSAT(response.Available), utils.FomatHSAT(response.Pending), pendingSuffix)
 
 	return nil
+}
+
+// addressesWithBalance drops the rows of addresses that hold nothing. The daemon also watches addresses
+// that hold no coin: issued ones (all three forms of a new receive address, change addresses) and
+// spent-out ones. Their rows are empty, and a daemon restart drops them.
+func addressesWithBalance(rows []*pb.AddressBalances) []*pb.AddressBalances {
+	shown := make([]*pb.AddressBalances, 0, len(rows))
+	for _, row := range rows {
+		if row.Available != 0 || row.Pending != 0 {
+			shown = append(shown, row)
+		}
+	}
+	return shown
 }
