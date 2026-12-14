@@ -1344,7 +1344,7 @@ func TestProtectAmountIsExact(t *testing.T) {
 // signing: an input on an address the plan did not list (here another address of the same wallet), or a fee above
 // what the wallet daemon pays, is refused without signing or broadcasting.
 func TestProtectRefusesForeignInputsAndHighFees(t *testing.T) {
-	for _, kind := range []string{"unlisted source", "high fee", "daemon fee", "pre-signed input", "zero threshold", "two keys", "other key"} {
+	for _, kind := range []string{"unlisted source", "high fee", "standard-mass fee", "daemon fee", "pre-signed input", "wrapping amounts", "extra output", "lock time", "payload", "data subnetwork", "zero threshold", "two keys", "other key"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newProtectFixture(t)
 			switch kind {
@@ -1355,9 +1355,12 @@ func TestProtectRefusesForeignInputsAndHighFees(t *testing.T) {
 				}
 				f.d.compounds = [][]byte{f.unsigned(t, 1, unlisted, nil, nil)}
 			case "high fee":
-				f.d.compounds = [][]byte{f.unsignedPaying(t, 1, nil, nil, nil, 99_999)} // a fee of 100_001 sompi for one input
-			case "daemon fee":
+				f.d.compounds = [][]byte{f.unsignedPaying(t, 1, nil, nil, nil, 189_999)} // 10_001 sompi for one P2PK input
+			case "standard-mass fee":
+				// The relay minimum for a standard-limit mass, far above what this transaction's own mass needs.
 				f.d.compounds = [][]byte{f.unsignedPaying(t, 1, nil, nil, nil, 100_000)}
+			case "daemon fee":
+				f.d.compounds = [][]byte{f.unsignedPaying(t, 1, nil, nil, nil, 190_000)}
 			case "pre-signed input":
 				// A daemon-supplied signature would leave the signer nothing to sign on this input.
 				tx, err := serialization.DeserializePartiallySignedTransaction(f.unsigned(t, 1, nil, nil, nil))
@@ -1370,6 +1373,48 @@ func TestProtectRefusesForeignInputsAndHighFees(t *testing.T) {
 					t.Fatal(err)
 				}
 				f.d.compounds = [][]byte{presigned}
+			case "wrapping amounts":
+				// Two inputs whose sum wraps to 200,000 sompi would pass a plain sum as a 10,000 sompi fee.
+				tx, err := serialization.DeserializePartiallySignedTransaction(f.unsignedPaying(t, 1, nil, nil, nil, 190_000))
+				if err != nil {
+					t.Fatal(err)
+				}
+				second := *tx.PartiallySignedInputs[0]
+				secondPrevious := *second.PrevOutput
+				secondPrevious.Value = 300_000
+				second.PrevOutput = &secondPrevious
+				tx.PartiallySignedInputs[0].PrevOutput.Value = ^uint64(0) - 100_000 + 1 // 2^64 - 100_000
+				tx.PartiallySignedInputs = append(tx.PartiallySignedInputs, &second)
+				secondInput := *tx.Tx.Inputs[0]
+				secondInput.PreviousOutpoint.Index = 1
+				tx.Tx.Inputs = append(tx.Tx.Inputs, &secondInput)
+				modified, err := serialization.SerializePartiallySignedTransaction(tx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.d.compounds = [][]byte{modified}
+			case "extra output", "lock time", "payload", "data subnetwork":
+				tx, err := serialization.DeserializePartiallySignedTransaction(f.unsigned(t, 1, nil, nil, nil))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if kind == "extra output" {
+					// A zero-value output to the target adds mass, and so fee room, without changing the amounts.
+					extra := *tx.Tx.Outputs[0]
+					extra.Value = 0
+					tx.Tx.Outputs = append(tx.Tx.Outputs, &extra)
+				} else if kind == "lock time" {
+					tx.Tx.LockTime = 1 << 40
+				} else if kind == "payload" {
+					tx.Tx.Payload = []byte(`{"a":1}`)
+				} else {
+					tx.Tx.SubnetworkID = externalapi.DomainSubnetworkID{2}
+				}
+				modified, err := serialization.SerializePartiallySignedTransaction(tx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.d.compounds = [][]byte{modified}
 			case "zero threshold", "two keys", "other key":
 				// Inputs the signer would leave unsigned by this wallet, which the node could still accept.
 				tx, err := serialization.DeserializePartiallySignedTransaction(f.unsigned(t, 1, nil, nil, nil))
@@ -1406,6 +1451,10 @@ func TestProtectRefusesForeignInputsAndHighFees(t *testing.T) {
 				t.Fatalf("unchecked transaction reached signing: %v, signs %d", err, signs)
 			}
 			want := map[string]string{"pre-signed input": "protect refused an input that is already signed",
+				"wrapping amounts": "protect refused invalid transaction amounts",
+				"extra output":     "protect refused a transaction that is not a plain payment",
+				"lock time":        "protect refused a transaction that is not a plain payment",
+				"payload":          "protect refused a transaction that is not a plain payment", "data subnetwork": "protect refused a transaction that is not a plain payment",
 				"zero threshold": "protect refused an input that is not single-signature", "two keys": "protect refused an input that is not single-signature",
 				"other key": "protect refused an input whose key this wallet does not derive at its path"}[kind]
 			if want != "" && err.Error() != want {

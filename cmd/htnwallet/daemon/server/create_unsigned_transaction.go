@@ -219,6 +219,21 @@ func (s *server) refreshCompoundUTXOs(limit uint32) error {
 	return nil
 }
 
+// withoutSmallest returns utxos without its lowest-value coin, leaving utxos itself unchanged. When a compound
+// cannot pay its flat fee or would leave a dust output, every input costs the same fee, so dropping the smallest
+// coin keeps the most value a subset of that size can have. Dropping the last one selected could refuse coins that
+// can pay: 13,000, 1,000 and 13,000 sompi cannot pay 30,000, and 13,000 with 1,000 cannot pay 20,000, while the two
+// 13,000 sompi coins can.
+func withoutSmallest(utxos []*libhtnwallet.UTXO) []*libhtnwallet.UTXO {
+	smallest := 0
+	for i, coin := range utxos {
+		if coin.UTXOEntry.Amount() < utxos[smallest].UTXOEntry.Amount() {
+			smallest = i
+		}
+	}
+	return append(utxos[:smallest:smallest], utxos[smallest+1:]...)
+}
+
 // Add this constant next to your others
 var targetCompoundInputs = 88
 
@@ -263,7 +278,7 @@ retrySubset:
 		for pass := 0; pass < 2; pass++ {
 			if totalValue <= fee {
 				// The coins cannot pay for themselves: try one fewer.
-				selectedUTXOs = selectedUTXOs[:len(selectedUTXOs)-1]
+				selectedUTXOs = withoutSmallest(selectedUTXOs)
 				continue retrySubset
 			}
 
@@ -294,7 +309,7 @@ retrySubset:
 				return nil, nil, err
 			}
 			if dust {
-				selectedUTXOs = selectedUTXOs[:len(selectedUTXOs)-1]
+				selectedUTXOs = withoutSmallest(selectedUTXOs)
 				continue retrySubset
 			}
 			log.Infof("Compounding %d HTN and paying %f fee", (totalValue-fee)/100_000_000, float64(fee)/float64(100_000_000))
@@ -473,10 +488,13 @@ func (s *server) selectUTXOsForCompoundingAt(virtualDAAScore uint64, fromAddress
 		return nil, skipped, errors.New("need at least 2 UTXOs to compound")
 	}
 	fee := uint64(len(selectedUTXOs)) * feePerInput
-	// Like the builder, drop the last input while the coins cannot pay their flat fee.
+	// Like the builder, drop the smallest input while the coins cannot pay their flat fee.
 	for totalValue <= fee && len(selectedUTXOs) > 2 {
-		totalValue -= selectedUTXOs[len(selectedUTXOs)-1].UTXOEntry.Amount()
-		selectedUTXOs = selectedUTXOs[:len(selectedUTXOs)-1]
+		selectedUTXOs = withoutSmallest(selectedUTXOs)
+		totalValue = 0
+		for _, selectedUTXO := range selectedUTXOs {
+			totalValue += selectedUTXO.UTXOEntry.Amount()
+		}
 		fee -= feePerInput
 	}
 	if totalValue <= fee {
