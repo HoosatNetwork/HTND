@@ -98,7 +98,10 @@ type transactionAcceptance struct {
 func findTransactionAcceptance(context *rpccontext.Context, containingBlock *externalapi.DomainHash,
 	transactionID *externalapi.DomainTransactionID,
 ) (*transactionAcceptance, error) {
-	chainPath, err := context.Domain.Consensus().GetVirtualSelectedParentChainFromBlock(containingBlock)
+	// One chain block more than is searched, so that the loop below can tell a search that ran out of
+	// room from a chain that ended.
+	chainPath, err := context.Domain.Consensus().GetVirtualSelectedParentChainFromBlockWithLimit(
+		containingBlock, maxChainBlocksSearchedForAcceptance+1, 0)
 	if err != nil {
 		// The containing block is not reachable from the selected chain - it has not been merged, so
 		// there is no verdict yet rather than a failure.
