@@ -78,5 +78,9 @@ ceiling below the largest legitimate message will reject honest peers and stall 
 measured what that maximum actually is on this chain — which is exactly why the defaults were left
 alone rather than guessed downward (HTN-166).
 
+`--rpc-max-chain-blocks` (default 10000, `0` = no maximum) bounds one
+`GetVirtualSelectedParentChainFromBlock` response. A client that wants a longer chain asks again from the
+last chain block it got.
+
 There is still no public/authenticated endpoint split. Until there is, treat an exposed RPC port as
 something to put behind authentication or a trusted network, not as something to publish.

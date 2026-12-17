@@ -1482,6 +1482,27 @@ func (s *consensus) GetVirtualSelectedParentChainFromBlock(blockHash *externalap
 	return s.consensusStateManager.GetVirtualSelectedParentChainFromBlock(stagingArea, blockHash)
 }
 
+// GetVirtualSelectedParentChainFromBlockWithLimit is GetVirtualSelectedParentChainFromBlock
+// with at most maxAdded added chain blocks, the lowest ones. A blockHash more than maxRemoved blocks
+// off the selected parent chain is an error. For both limits 0 means no limit.
+// With both limits the consensus lock is held for a time that depends on them, not on how far
+// blockHash is from the virtual.
+func (s *consensus) GetVirtualSelectedParentChainFromBlockWithLimit(blockHash *externalapi.DomainHash,
+	maxAdded, maxRemoved uint64,
+) (*externalapi.SelectedChainPath, error) {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+
+	stagingArea := model.NewStagingArea()
+
+	err := s.validateBlockHashExists(stagingArea, blockHash)
+	if err != nil {
+		return nil, err
+	}
+
+	return s.consensusStateManager.GetVirtualSelectedParentChainFromBlockWithLimit(stagingArea, blockHash, maxAdded, maxRemoved)
+}
+
 func (s *consensus) validateBlockHashExists(stagingArea *model.StagingArea, blockHash *externalapi.DomainHash) error {
 	status, err := s.blockStatusStore.Get(s.databaseContext, stagingArea, blockHash)
 	if database.IsNotFoundError(err) {

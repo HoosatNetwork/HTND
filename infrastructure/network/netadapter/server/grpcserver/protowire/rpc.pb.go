@@ -3207,8 +3207,14 @@ type GetVirtualSelectedParentChainFromBlockRequestMessage struct {
 	state                         protoimpl.MessageState `protogen:"open.v1"`
 	StartHash                     string                 `protobuf:"bytes,1,opt,name=startHash,proto3" json:"startHash,omitempty"`
 	IncludeAcceptedTransactionIds bool                   `protobuf:"varint,2,opt,name=includeAcceptedTransactionIds,proto3" json:"includeAcceptedTransactionIds,omitempty"`
-	unknownFields                 protoimpl.UnknownFields
-	sizeCache                     protoimpl.SizeCache
+	// The largest number of added chain blocks to return, lowest first. 0 asks for no limit.
+	// The node has its own maximum (--rpc-max-chain-blocks), which applies in any case,
+	// so a response can hold fewer added chain blocks than asked for and still not reach the
+	// virtual. To read the whole chain, ask again with the last added hash as startHash until
+	// a response has no added chain blocks.
+	MaxAddedChainBlocks uint64 `protobuf:"varint,3,opt,name=maxAddedChainBlocks,proto3" json:"maxAddedChainBlocks,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *GetVirtualSelectedParentChainFromBlockRequestMessage) Reset() {
@@ -3253,6 +3259,13 @@ func (x *GetVirtualSelectedParentChainFromBlockRequestMessage) GetIncludeAccepte
 		return x.IncludeAcceptedTransactionIds
 	}
 	return false
+}
+
+func (x *GetVirtualSelectedParentChainFromBlockRequestMessage) GetMaxAddedChainBlocks() uint64 {
+	if x != nil {
+		return x.MaxAddedChainBlocks
+	}
+	return 0
 }
 
 type AcceptedTransactionIds struct {
@@ -7148,10 +7161,11 @@ const file_rpc_proto_rawDesc = "" +
 	"\fsubnetworkId\x18\x01 \x01(\tR\fsubnetworkId\"f\n" +
 	"\x1cGetSubnetworkResponseMessage\x12\x1a\n" +
 	"\bgasLimit\x18\x01 \x01(\x04R\bgasLimit\x12*\n" +
-	"\x05error\x18\xe8\a \x01(\v2\x13.protowire.RPCErrorR\x05error\"\x9a\x01\n" +
+	"\x05error\x18\xe8\a \x01(\v2\x13.protowire.RPCErrorR\x05error\"\xcc\x01\n" +
 	"4GetVirtualSelectedParentChainFromBlockRequestMessage\x12\x1c\n" +
 	"\tstartHash\x18\x01 \x01(\tR\tstartHash\x12D\n" +
-	"\x1dincludeAcceptedTransactionIds\x18\x02 \x01(\bR\x1dincludeAcceptedTransactionIds\"\x80\x01\n" +
+	"\x1dincludeAcceptedTransactionIds\x18\x02 \x01(\bR\x1dincludeAcceptedTransactionIds\x120\n" +
+	"\x13maxAddedChainBlocks\x18\x03 \x01(\x04R\x13maxAddedChainBlocks\"\x80\x01\n" +
 	"\x16AcceptedTransactionIds\x12.\n" +
 	"\x12acceptingBlockHash\x18\x01 \x01(\tR\x12acceptingBlockHash\x126\n" +
 	"\x16acceptedTransactionIds\x18\x02 \x03(\tR\x16acceptedTransactionIds\"\xae\x02\n" +

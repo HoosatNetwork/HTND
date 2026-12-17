@@ -16,6 +16,7 @@ func (x *HoosatdMessage_GetVirtualSelectedParentChainFromBlockRequest) fromAppMe
 	x.GetVirtualSelectedParentChainFromBlockRequest = &GetVirtualSelectedParentChainFromBlockRequestMessage{
 		StartHash:                     message.StartHash,
 		IncludeAcceptedTransactionIds: message.IncludeAcceptedTransactionIDs,
+		MaxAddedChainBlocks:           message.MaxAddedChainBlocks,
 	}
 	return nil
 }
@@ -27,6 +28,7 @@ func (x *GetVirtualSelectedParentChainFromBlockRequestMessage) toAppMessage() (a
 	return &appmessage.GetVirtualSelectedParentChainFromBlockRequestMessage{
 		StartHash:                     x.StartHash,
 		IncludeAcceptedTransactionIDs: x.IncludeAcceptedTransactionIds,
+		MaxAddedChainBlocks:           x.MaxAddedChainBlocks,
 	}, nil
 }
 

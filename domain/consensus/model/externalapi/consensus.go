@@ -57,6 +57,7 @@ type Consensus interface {
 	ValidateLowHashIsFunctionalPruningPoint(lowHash *DomainHash) (*DomainHash, error)
 	ArePruningPointsViolatingFinality(pruningPoints []BlockHeader) (bool, error)
 	GetVirtualSelectedParentChainFromBlock(blockHash *DomainHash) (*SelectedChainPath, error)
+	GetVirtualSelectedParentChainFromBlockWithLimit(blockHash *DomainHash, maxAdded, maxRemoved uint64) (*SelectedChainPath, error)
 	IsInSelectedParentChainOf(blockHashA *DomainHash, blockHashB *DomainHash) (bool, error)
 	GetHeadersSelectedTip() (*DomainHash, error)
 	Anticone(blockHash *DomainHash) ([]*DomainHash, error)

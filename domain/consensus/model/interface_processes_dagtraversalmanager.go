@@ -23,4 +23,6 @@ type DAGTraversalManager interface {
 	NewUpHeap(stagingArea *StagingArea) BlockHeap
 	CalculateChainPath(stagingArea *StagingArea, fromBlockHash, toBlockHash *externalapi.DomainHash) (
 		*externalapi.SelectedChainPath, error)
+	CalculateChainPathWithLimit(stagingArea *StagingArea, fromBlockHash, toBlockHash *externalapi.DomainHash,
+		maxAdded, maxRemoved uint64) (*externalapi.SelectedChainPath, error)
 }

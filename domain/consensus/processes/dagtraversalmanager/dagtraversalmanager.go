@@ -143,3 +143,58 @@ func (dtm *dagTraversalManager) CalculateChainPath(stagingArea *model.StagingAre
 		Removed: removed,
 	}, nil
 }
+
+// CalculateChainPathWithLimit is CalculateChainPath with at most maxAdded added chain
+// blocks, the lowest ones. CalculateChainPath walks down from toBlockHash to the common
+// ancestor, which takes as long as that whole chain is; this one walks up from the common
+// ancestor instead, so its cost depends on maxAdded and not on the distance to toBlockHash.
+// When fromBlockHash is more than maxRemoved blocks off the selected parent chain of toBlockHash,
+// it returns an error. For both limits 0 means no limit.
+func (dtm *dagTraversalManager) CalculateChainPathWithLimit(stagingArea *model.StagingArea,
+	fromBlockHash, toBlockHash *externalapi.DomainHash, maxAdded, maxRemoved uint64,
+) (*externalapi.SelectedChainPath, error) {
+	if maxAdded == 0 && maxRemoved == 0 {
+		return dtm.CalculateChainPath(stagingArea, fromBlockHash, toBlockHash)
+	}
+
+	// Walk down from fromBlockHash until we reach the common selected
+	// parent chain ancestor of fromBlockHash and toBlockHash.
+	var removed []*externalapi.DomainHash
+	current := fromBlockHash
+	for {
+		isInSelectedParentChain, err := dtm.dagTopologyManager.IsInSelectedParentChainOf(stagingArea, current, toBlockHash)
+		if err != nil {
+			return nil, err
+		}
+		if isInSelectedParentChain {
+			break
+		}
+		if maxRemoved != 0 && uint64(len(removed)) >= maxRemoved {
+			return nil, errors.Errorf("block %s is more than %d blocks off the selected parent chain, start from a block on it",
+				fromBlockHash, maxRemoved)
+		}
+		removed = append(removed, current)
+
+		currentGHOSTDAGData, err := dtm.ghostdagDataStore.Get(dtm.databaseContext, stagingArea, current, false)
+		if err != nil {
+			return nil, err
+		}
+		current = currentGHOSTDAGData.SelectedParent()
+	}
+
+	// Walk up from the common ancestor towards toBlockHash, one chain block at a time
+	var added []*externalapi.DomainHash
+	for (maxAdded == 0 || uint64(len(added)) < maxAdded) && !current.Equal(toBlockHash) {
+		child, err := dtm.dagTopologyManager.ChildInSelectedParentChainOf(stagingArea, current, toBlockHash)
+		if err != nil {
+			return nil, err
+		}
+		added = append(added, child)
+		current = child
+	}
+
+	return &externalapi.SelectedChainPath{
+		Added:   added,
+		Removed: removed,
+	}, nil
+}

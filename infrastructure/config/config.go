@@ -105,6 +105,7 @@ const (
 	defaultDisableIBDTimeout      = false
 	defaultIBDDequeueTimeout      = 5 * time.Minute
 	defaultUTXODefaultMaxLimit    = 0
+	defaultRPCMaxChainBlocks      = 10_000
 	defaultMinHeadersPerSecond    = 5
 	defaultMinBlocksPerSecond     = 5
 )
@@ -232,9 +233,12 @@ type Flags struct {
 	// ceiling that is too low rejects legitimate large IBD messages and partitions this node - so
 	// these exist for an operator who has measured their own traffic, particularly one exposing RPC
 	// beyond localhost.
-	P2PMaxMessageSize int  `long:"p2p-max-message-size" description:"Maximum P2P message size in bytes (0 = built-in default, 4GiB). Lowering this bounds what an unauthenticated peer can make this node buffer, but a value below the largest legitimate message will reject honest peers and stall IBD"`
-	RPCMaxMessageSize int  `long:"rpc-max-message-size" description:"Maximum RPC message size in bytes (0 = built-in default, 1GiB). Lower this when RPC is reachable beyond localhost"`
-	EnableRPCStats    bool `long:"enable-rpc-stats" description:"Log RPC request rates, top client addresses and top methods once a minute"`
+	P2PMaxMessageSize int `long:"p2p-max-message-size" description:"Maximum P2P message size in bytes (0 = built-in default, 4GiB). Lowering this bounds what an unauthenticated peer can make this node buffer, but a value below the largest legitimate message will reject honest peers and stall IBD"`
+	RPCMaxMessageSize int `long:"rpc-max-message-size" description:"Maximum RPC message size in bytes (0 = built-in default, 1GiB). Lower this when RPC is reachable beyond localhost"`
+	// The selected parent chain is read under the consensus lock, so the node bounds how much of it one
+	// request reads. The answer holds the lowest added chain blocks; a client asks for the rest from the last one.
+	RPCMaxChainBlocks uint64 `long:"rpc-max-chain-blocks" description:"Maximum number of added chain blocks in one GetVirtualSelectedParentChainFromBlock response; a start block further than this off the selected parent chain is refused (0 = no maximum)"`
+	EnableRPCStats    bool   `long:"enable-rpc-stats" description:"Log RPC request rates, top client addresses and top methods once a minute"`
 
 	AutoUpdatePublicKey       string `long:"autoupdate-public-key" description:"Hex-encoded ed25519 public key that release checksum lists are signed with. Required for automatic installs"`
 	AutoUpdateAllowUnverified Bool   `long:"autoupdate-allow-unverified" description:"Install updates without verifying their signature. Unsafe: anyone able to serve a release asset can then run code as this node's user"`
@@ -314,6 +318,7 @@ func defaultFlags() *Flags {
 		MinHeadersPerSecond:               defaultMinHeadersPerSecond,
 		MinBlocksPerSecond:                defaultMinBlocksPerSecond,
 		UTXODefaultMaxLimit:               defaultUTXODefaultMaxLimit,
+		RPCMaxChainBlocks:                 defaultRPCMaxChainBlocks,
 		DisallowLoopbackP2PConnections:    false,
 		UseHoohashCLibrary:                runtime.GOOS == "linux" && runtime.GOARCH == "arm64",
 		PastMedianTimeValidationTolerance: 2000,

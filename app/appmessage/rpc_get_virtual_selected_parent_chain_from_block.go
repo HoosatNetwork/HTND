@@ -6,6 +6,9 @@ type GetVirtualSelectedParentChainFromBlockRequestMessage struct {
 	baseMessage
 	StartHash                     string
 	IncludeAcceptedTransactionIDs bool
+	// MaxAddedChainBlocks limits the number of added chain blocks in the response,
+	// lowest first. 0 asks for no limit; the node's own maximum applies in any case.
+	MaxAddedChainBlocks uint64
 }
 
 // Command returns the protocol command string for the message

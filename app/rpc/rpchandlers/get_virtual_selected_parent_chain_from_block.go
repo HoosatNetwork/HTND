@@ -20,7 +20,9 @@ func HandleGetVirtualSelectedParentChainFromBlock(context *rpccontext.Context, _
 		return errorMessage, nil
 	}
 
-	virtualSelectedParentChain, err := context.Domain.Consensus().GetVirtualSelectedParentChainFromBlock(startHash)
+	virtualSelectedParentChain, err := context.Domain.Consensus().GetVirtualSelectedParentChainFromBlockWithLimit(
+		startHash, maxAddedChainBlocks(getVirtualSelectedParentChainFromBlockRequest.MaxAddedChainBlocks,
+			context.Config.RPCMaxChainBlocks), context.Config.RPCMaxChainBlocks)
 	if err != nil {
 		response := &appmessage.GetVirtualSelectedParentChainFromBlockResponseMessage{}
 		response.Error = appmessage.RPCErrorf("Could not build virtual "+
@@ -63,4 +65,16 @@ func HandleGetVirtualSelectedParentChainFromBlock(context *rpccontext.Context, _
 		chainChangedNotification.RemovedChainBlockHashes, chainChangedNotification.AddedChainBlockHashes,
 		chainChangedNotification.AcceptedTransactionIDs)
 	return response, nil
+}
+
+// maxAddedChainBlocks returns the number of added chain blocks to answer with: the smaller of what the
+// request asks for and what the node allows. 0 means no limit in both, and in the result.
+func maxAddedChainBlocks(requested, nodeMaximum uint64) uint64 {
+	if requested == 0 {
+		return nodeMaximum
+	}
+	if nodeMaximum == 0 {
+		return requested
+	}
+	return min(requested, nodeMaximum)
 }
