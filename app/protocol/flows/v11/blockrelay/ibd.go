@@ -1019,10 +1019,12 @@ func (flow *handleIBDFlow) syncMissingBlockBodies(highHash *externalapi.DomainHa
 
 		// Process blocks in the order of expected hashes
 		for _, expectedHash := range batch {
-			updateVirtual, err := flow.Domain().Consensus().IsNearlySynced()
+			nearlySynced, err := flow.Domain().Consensus().IsNearlySynced()
 			if err != nil {
 				return err
 			}
+			// Once a body goes in without a virtual update, keep it that way and resolve at the end.
+			updateVirtual = updateVirtual && nearlySynced
 			block, exists := receivedBlocks[*expectedHash]
 			if !exists {
 				continue
