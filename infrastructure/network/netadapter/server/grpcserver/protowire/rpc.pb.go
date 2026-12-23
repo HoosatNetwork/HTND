@@ -3211,8 +3211,8 @@ type GetVirtualSelectedParentChainFromBlockRequestMessage struct {
 	// The node has its own maximum (--rpc-max-chain-blocks), which applies in any case,
 	// so a response can hold fewer added chain blocks than asked for and still not reach the
 	// virtual. To read the whole chain, ask again with the last added hash as startHash while
-	// the response has truncated = true. A node without a maximum answers with the whole chain,
-	// and its truncated is false.
+	// the response has truncated = true. With 0 here and no maximum on the node, the response
+	// holds the whole chain and truncated is false.
 	// This field does not bound removedChainBlockHashes; the node's maximum does: a startHash
 	// further than that off the selected parent chain is refused. A client that gets this refusal
 	// after a reorg deeper than the maximum starts again from an earlier chain block it kept.
@@ -3327,8 +3327,9 @@ func (x *AcceptedTransactionIds) GetAcceptedTransactionIds() []string {
 type GetVirtualSelectedParentChainFromBlockResponseMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The chain blocks that were removed, in high-to-low order.
-	// Take them off the end of the chain read so far, then append addedChainBlockHashes, and ask
-	// again from the last block of the result. A response can remove blocks and add none.
+	// Take them off the end of the chain read so far and append addedChainBlockHashes; while
+	// truncated is true, ask again from the last block of the result. A response can remove
+	// blocks and add none.
 	RemovedChainBlockHashes []string `protobuf:"bytes,1,rep,name=removedChainBlockHashes,proto3" json:"removedChainBlockHashes,omitempty"`
 	// The chain blocks that were added, in low-to-high order
 	AddedChainBlockHashes []string `protobuf:"bytes,3,rep,name=addedChainBlockHashes,proto3" json:"addedChainBlockHashes,omitempty"`
