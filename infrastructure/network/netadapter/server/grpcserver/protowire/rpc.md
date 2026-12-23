@@ -925,7 +925,7 @@ parent chain from some startHash to this htnd&#39;s current virtual
 | ----- | ---- | ----- | ----------- |
 | startHash | [string](#string) |  |  |
 | includeAcceptedTransactionIds | [bool](#bool) |  |  |
-| maxAddedChainBlocks | [uint64](#uint64) |  | The largest number of added chain blocks to return, lowest first. 0 asks for no limit. The node has its own maximum (--rpc-max-chain-blocks), which applies in any case, so a response can hold fewer added chain blocks than asked for and still not reach the virtual. To read the whole chain, ask again with the last added hash as startHash until a response has no added chain blocks. |
+| maxAddedChainBlocks | [uint64](#uint64) |  | The largest number of added chain blocks to return, lowest first. 0 asks for no limit. The node has its own maximum (--rpc-max-chain-blocks), which applies in any case, so a response can hold fewer added chain blocks than asked for and still not reach the virtual. To read the whole chain, ask again with the last added hash as startHash while the response has truncated = true. |
 
 
 
@@ -959,6 +959,7 @@ parent chain from some startHash to this htnd&#39;s current virtual
 | removedChainBlockHashes | [string](#string) | repeated | The chain blocks that were removed, in high-to-low order |
 | addedChainBlockHashes | [string](#string) | repeated | The chain blocks that were added, in low-to-high order |
 | acceptedTransactionIds | [AcceptedTransactionIds](#protowire.AcceptedTransactionIds) | repeated | The transactions accepted by each block in addedChainBlockHashes. Will be filled only if `includeAcceptedTransactionIds = true` in the request. |
+| truncated | [bool](#bool) |  | True when more added chain blocks follow addedChainBlockHashes towards the virtual. Ask again with the last hash in addedChainBlockHashes as startHash to read the next page. |
 | error | [RPCError](#protowire.RPCError) |  |  |
 
 

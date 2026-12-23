@@ -1,6 +1,8 @@
 package rpchandlers
 
 import (
+	"math"
+
 	"github.com/HoosatNetwork/HTND/v2/app/appmessage"
 	"github.com/HoosatNetwork/HTND/v2/app/rpc/rpccontext"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/database"
@@ -20,14 +22,28 @@ func HandleGetVirtualSelectedParentChainFromBlock(context *rpccontext.Context, _
 		return errorMessage, nil
 	}
 
+	limit := maxAddedChainBlocks(getVirtualSelectedParentChainFromBlockRequest.MaxAddedChainBlocks,
+		context.Config.RPCMaxChainBlocks)
+	queryLimit := limit
+	if limit > 0 && limit < math.MaxUint64 {
+		queryLimit = limit + 1
+	}
+
 	virtualSelectedParentChain, err := context.Domain.Consensus().GetVirtualSelectedParentChainFromBlockWithLimit(
-		startHash, maxAddedChainBlocks(getVirtualSelectedParentChainFromBlockRequest.MaxAddedChainBlocks,
-			context.Config.RPCMaxChainBlocks), context.Config.RPCMaxChainBlocks)
+		startHash, queryLimit, context.Config.RPCMaxChainBlocks)
 	if err != nil {
 		response := &appmessage.GetVirtualSelectedParentChainFromBlockResponseMessage{}
 		response.Error = appmessage.RPCErrorf("Could not build virtual "+
 			"selected parent chain from %s: %s", getVirtualSelectedParentChainFromBlockRequest.StartHash, err)
 		return response, nil
+	}
+
+	truncated := limit > 0 && uint64(len(virtualSelectedParentChain.Added)) > limit
+	if truncated {
+		virtualSelectedParentChain = &externalapi.SelectedChainPath{
+			Added:   virtualSelectedParentChain.Added[:limit],
+			Removed: virtualSelectedParentChain.Removed,
+		}
 	}
 
 	chainChangedNotification, err := context.ConvertVirtualSelectedParentChainChangesToChainChangedNotificationMessage(virtualSelectedParentChain, getVirtualSelectedParentChainFromBlockRequest.IncludeAcceptedTransactionIDs)
@@ -64,6 +80,7 @@ func HandleGetVirtualSelectedParentChainFromBlock(context *rpccontext.Context, _
 	response := appmessage.NewGetVirtualSelectedParentChainFromBlockResponseMessage(
 		chainChangedNotification.RemovedChainBlockHashes, chainChangedNotification.AddedChainBlockHashes,
 		chainChangedNotification.AcceptedTransactionIDs)
+	response.Truncated = truncated
 	return response, nil
 }
 

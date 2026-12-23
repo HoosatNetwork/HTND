@@ -1139,6 +1139,7 @@ func (m *GetVirtualSelectedParentChainFromBlockResponseMessage) CloneVT() *GetVi
 		return (*GetVirtualSelectedParentChainFromBlockResponseMessage)(nil)
 	}
 	r := new(GetVirtualSelectedParentChainFromBlockResponseMessage)
+	r.Truncated = m.Truncated
 	r.Error = m.Error.CloneVT()
 	if rhs := m.RemovedChainBlockHashes; rhs != nil {
 		tmpContainer := make([]string, len(rhs))
@@ -4032,6 +4033,9 @@ func (this *GetVirtualSelectedParentChainFromBlockResponseMessage) EqualVT(that 
 		if vx != vy {
 			return false
 		}
+	}
+	if this.Truncated != that.Truncated {
+		return false
 	}
 	if !this.Error.EqualVT(that.Error) {
 		return false
@@ -8800,6 +8804,16 @@ func (m *GetVirtualSelectedParentChainFromBlockResponseMessage) MarshalToSizedBu
 		dAtA[i] = 0x3e
 		i--
 		dAtA[i] = 0xc2
+	}
+	if m.Truncated {
+		i--
+		if m.Truncated {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x20
 	}
 	if len(m.AddedChainBlockHashes) > 0 {
 		for iNdEx := len(m.AddedChainBlockHashes) - 1; iNdEx >= 0; iNdEx-- {
@@ -15214,6 +15228,16 @@ func (m *GetVirtualSelectedParentChainFromBlockResponseMessage) MarshalToSizedBu
 		i--
 		dAtA[i] = 0xc2
 	}
+	if m.Truncated {
+		i--
+		if m.Truncated {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x20
+	}
 	if len(m.AddedChainBlockHashes) > 0 {
 		for iNdEx := len(m.AddedChainBlockHashes) - 1; iNdEx >= 0; iNdEx-- {
 			i -= len(m.AddedChainBlockHashes[iNdEx])
@@ -19696,6 +19720,9 @@ func (m *GetVirtualSelectedParentChainFromBlockResponseMessage) SizeVT() (n int)
 			l = len(s)
 			n += 1 + l + protohelpers.SizeOfVarint(uint64(l))
 		}
+	}
+	if m.Truncated {
+		n += 2
 	}
 	if m.Error != nil {
 		l = m.Error.SizeVT()
@@ -27815,6 +27842,26 @@ func (m *GetVirtualSelectedParentChainFromBlockResponseMessage) UnmarshalVT(dAtA
 			}
 			m.AddedChainBlockHashes = append(m.AddedChainBlockHashes, string(dAtA[iNdEx:postIndex]))
 			iNdEx = postIndex
+		case 4:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Truncated", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.Truncated = bool(v != 0)
 		case 1000:
 			if wireType != 2 {
 				return fmt.Errorf("proto: wrong wireType = %d for field Error", wireType)
@@ -41957,6 +42004,26 @@ func (m *GetVirtualSelectedParentChainFromBlockResponseMessage) UnmarshalVTUnsaf
 			}
 			m.AddedChainBlockHashes = append(m.AddedChainBlockHashes, stringValue)
 			iNdEx = postIndex
+		case 4:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Truncated", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.Truncated = bool(v != 0)
 		case 1000:
 			if wireType != 2 {
 				return fmt.Errorf("proto: wrong wireType = %d for field Error", wireType)

@@ -3210,8 +3210,8 @@ type GetVirtualSelectedParentChainFromBlockRequestMessage struct {
 	// The largest number of added chain blocks to return, lowest first. 0 asks for no limit.
 	// The node has its own maximum (--rpc-max-chain-blocks), which applies in any case,
 	// so a response can hold fewer added chain blocks than asked for and still not reach the
-	// virtual. To read the whole chain, ask again with the last added hash as startHash until
-	// a response has no added chain blocks.
+	// virtual. To read the whole chain, ask again with the last added hash as startHash while
+	// the response has truncated = true.
 	MaxAddedChainBlocks uint64 `protobuf:"varint,3,opt,name=maxAddedChainBlocks,proto3" json:"maxAddedChainBlocks,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
@@ -3329,9 +3329,12 @@ type GetVirtualSelectedParentChainFromBlockResponseMessage struct {
 	// The transactions accepted by each block in addedChainBlockHashes.
 	// Will be filled only if `includeAcceptedTransactionIds = true` in the request.
 	AcceptedTransactionIds []*AcceptedTransactionIds `protobuf:"bytes,2,rep,name=acceptedTransactionIds,proto3" json:"acceptedTransactionIds,omitempty"`
-	Error                  *RPCError                 `protobuf:"bytes,1000,opt,name=error,proto3" json:"error,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	// True when more added chain blocks follow addedChainBlockHashes towards the virtual.
+	// Ask again with the last hash in addedChainBlockHashes as startHash to read the next page.
+	Truncated     bool      `protobuf:"varint,4,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	Error         *RPCError `protobuf:"bytes,1000,opt,name=error,proto3" json:"error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *GetVirtualSelectedParentChainFromBlockResponseMessage) Reset() {
@@ -3383,6 +3386,13 @@ func (x *GetVirtualSelectedParentChainFromBlockResponseMessage) GetAcceptedTrans
 		return x.AcceptedTransactionIds
 	}
 	return nil
+}
+
+func (x *GetVirtualSelectedParentChainFromBlockResponseMessage) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
 }
 
 func (x *GetVirtualSelectedParentChainFromBlockResponseMessage) GetError() *RPCError {
@@ -7168,11 +7178,12 @@ const file_rpc_proto_rawDesc = "" +
 	"\x13maxAddedChainBlocks\x18\x03 \x01(\x04R\x13maxAddedChainBlocks\"\x80\x01\n" +
 	"\x16AcceptedTransactionIds\x12.\n" +
 	"\x12acceptingBlockHash\x18\x01 \x01(\tR\x12acceptingBlockHash\x126\n" +
-	"\x16acceptedTransactionIds\x18\x02 \x03(\tR\x16acceptedTransactionIds\"\xae\x02\n" +
+	"\x16acceptedTransactionIds\x18\x02 \x03(\tR\x16acceptedTransactionIds\"\xcc\x02\n" +
 	"5GetVirtualSelectedParentChainFromBlockResponseMessage\x128\n" +
 	"\x17removedChainBlockHashes\x18\x01 \x03(\tR\x17removedChainBlockHashes\x124\n" +
 	"\x15addedChainBlockHashes\x18\x03 \x03(\tR\x15addedChainBlockHashes\x12Y\n" +
-	"\x16acceptedTransactionIds\x18\x02 \x03(\v2!.protowire.AcceptedTransactionIdsR\x16acceptedTransactionIds\x12*\n" +
+	"\x16acceptedTransactionIds\x18\x02 \x03(\v2!.protowire.AcceptedTransactionIdsR\x16acceptedTransactionIds\x12\x1c\n" +
+	"\ttruncated\x18\x04 \x01(\bR\ttruncated\x12*\n" +
 	"\x05error\x18\xe8\a \x01(\v2\x13.protowire.RPCErrorR\x05error\"\x8b\x01\n" +
 	"\x17GetBlocksRequestMessage\x12\x18\n" +
 	"\alowHash\x18\x01 \x01(\tR\alowHash\x12$\n" +

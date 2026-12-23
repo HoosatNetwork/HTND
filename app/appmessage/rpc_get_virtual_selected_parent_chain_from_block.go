@@ -40,6 +40,8 @@ type GetVirtualSelectedParentChainFromBlockResponseMessage struct {
 	RemovedChainBlockHashes []string
 	AddedChainBlockHashes   []string
 	AcceptedTransactionIDs  []*AcceptedTransactionIDs
+	// Truncated is true when more added chain blocks follow AddedChainBlockHashes towards the virtual.
+	Truncated bool
 
 	Error *RPCError
 }

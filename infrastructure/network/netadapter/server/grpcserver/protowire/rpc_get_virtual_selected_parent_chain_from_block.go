@@ -48,6 +48,7 @@ func (x *HoosatdMessage_GetVirtualSelectedParentChainFromBlockResponse) fromAppM
 		RemovedChainBlockHashes: message.RemovedChainBlockHashes,
 		AddedChainBlockHashes:   message.AddedChainBlockHashes,
 		AcceptedTransactionIds:  make([]*AcceptedTransactionIds, len(message.AcceptedTransactionIDs)),
+		Truncated:               message.Truncated,
 		Error:                   err,
 	}
 	for i, acceptedTransactionIDs := range message.AcceptedTransactionIDs {
@@ -75,6 +76,7 @@ func (x *GetVirtualSelectedParentChainFromBlockResponseMessage) toAppMessage() (
 		RemovedChainBlockHashes: x.RemovedChainBlockHashes,
 		AddedChainBlockHashes:   x.AddedChainBlockHashes,
 		AcceptedTransactionIDs:  make([]*appmessage.AcceptedTransactionIDs, len(x.AcceptedTransactionIds)),
+		Truncated:               x.Truncated,
 		Error:                   rpcErr,
 	}
 
