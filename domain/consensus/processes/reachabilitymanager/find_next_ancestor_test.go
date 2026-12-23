@@ -3,6 +3,7 @@ package reachabilitymanager
 import (
 	"math/rand"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/model"
@@ -25,7 +26,11 @@ func findNextAncestorBySortedSearch(t *testing.T, rt *reachabilityManager, stagi
 		jInterval, _ := rt.interval(stagingArea, sorted[j])
 		return iInterval.Start < jInterval.Start
 	})
-	return rt.findAncestorOfNode(stagingArea, sorted, descendant)
+	index, found, err := rt.findAncestorIndexOfNode(stagingArea, sorted, descendant)
+	if err != nil || !found {
+		return nil, false
+	}
+	return sorted[index], true
 }
 
 // TestFindNextAncestorAnswersAsTheSortedSearchDid pins that FindNextAncestor gives the child the
@@ -91,23 +96,31 @@ func (r failingReadDataStore) ReachabilityData(_ model.DBReader, _ *model.Stagin
 }
 
 // TestFindNextAncestorReturnsAFailedIntervalRead pins that a child whose interval cannot be read is an
-// error, not a child that is skipped.
+// error, not a child that is skipped, wherever it is stored: the sorted search skipped it in front of
+// the child it found and returned that child, and turned it into "not an ancestor" behind it.
 func TestFindNextAncestorReturnsAFailedIntervalRead(t *testing.T) {
-	dataStore := newReachabilityDataStoreMock()
-	manager := New(nil, nil, failingReadDataStore{dataStore}).(*reachabilityManager)
-	helper := newTestHelper(manager, t, dataStore)
-	stagingArea := model.NewStagingArea()
+	for _, unreadableFirst := range []bool{true, false} {
+		dataStore := newReachabilityDataStoreMock()
+		manager := New(nil, nil, failingReadDataStore{dataStore}).(*reachabilityManager)
+		helper := newTestHelper(manager, t, dataStore)
+		stagingArea := model.NewStagingArea()
 
-	ancestor := helper.newNodeWithInterval(stagingArea, newReachabilityInterval(1, 1000))
-	child := helper.newNodeWithInterval(stagingArea, newReachabilityInterval(1, 500))
-	if err := manager.stageAddChild(stagingArea, ancestor, child); err != nil {
-		t.Fatalf("stageAddChild: %s", err)
-	}
-	if err := manager.stageAddChild(stagingArea, ancestor, helper.generateHash()); err != nil {
-		t.Fatalf("stageAddChild: %s", err)
-	}
+		ancestor := helper.newNodeWithInterval(stagingArea, newReachabilityInterval(1, 1000))
+		child := helper.newNodeWithInterval(stagingArea, newReachabilityInterval(1, 500))
+		unreadable := helper.generateHash()
+		children := []*externalapi.DomainHash{child, unreadable}
+		if unreadableFirst {
+			children = []*externalapi.DomainHash{unreadable, child}
+		}
+		for _, c := range children {
+			if err := manager.stageAddChild(stagingArea, ancestor, c); err != nil {
+				t.Fatalf("stageAddChild: %s", err)
+			}
+		}
 
-	if got, err := manager.FindNextAncestor(stagingArea, child, ancestor); err == nil {
-		t.Fatalf("got %s, want the error of the child without reachability data", got)
+		got, err := manager.FindNextAncestor(stagingArea, child, ancestor)
+		if err == nil || !strings.Contains(err.Error(), "no reachability data for "+unreadable.String()) {
+			t.Fatalf("unreadable child first %t: got %v, %v, want the read error of %s", unreadableFirst, got, err, unreadable)
+		}
 	}
 }
