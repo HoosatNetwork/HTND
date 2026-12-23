@@ -40,6 +40,10 @@ func parseCommand(args []string, commandDescs []*commandDescription) (*protowire
 			slices.Repeat([]string{"-"}, missing)...)
 	}
 	if len(parameterStrings) != len(commandDesc.parameters) {
+		if optional := optionalTrailingParameters[commandName]; optional > 0 {
+			return nil, errors.Errorf("command '%s' expects %d to %d parameters but got %d",
+				commandName, len(commandDesc.parameters)-optional, len(commandDesc.parameters), len(parameterStrings))
+		}
 		return nil, errors.Errorf("command '%s' expects %d parameters but got %d",
 			commandName, len(commandDesc.parameters), len(parameterStrings))
 	}
