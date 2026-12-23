@@ -98,6 +98,7 @@ type prunedParentConsensus struct {
 	*verdictConsensus
 	containingBlock *externalapi.DomainHash
 	pruningPoint    int
+	pruningPointErr error
 }
 
 func (c *prunedParentConsensus) GetVirtualSelectedParentChainFromBlockWithLimit(blockHash *externalapi.DomainHash,
@@ -110,6 +111,9 @@ func (c *prunedParentConsensus) GetVirtualSelectedParentChainFromBlockWithLimit(
 }
 
 func (c *prunedParentConsensus) PruningPoint() (*externalapi.DomainHash, error) {
+	if c.pruningPointErr != nil {
+		return nil, c.pruningPointErr
+	}
 	return c.chain[c.pruningPoint], nil
 }
 
@@ -120,27 +124,55 @@ type prunedParentDomain struct {
 
 func (d prunedParentDomain) Consensus() externalapi.Consensus { return d.consensus }
 
-// TestTransactionAcceptanceOfABlockWithAPrunedSelectedParent pins that the transaction of a block in
-// the anticone of the pruning point, whose selected parent chain meets the virtual's only at the
-// virtual genesis, is found accepted by the chain block above the pruning point that merged it.
+// TestTransactionAcceptanceOfABlockWithAPrunedSelectedParent pins the search for the transaction of a
+// block whose selected parent chain meets the virtual's only at the virtual genesis: it goes up from
+// the pruning point, an acceptance found there is the answer, and anything else is inconclusive,
+// because the merging chain block may be at or below the pruning point by now.
 func TestTransactionAcceptanceOfABlockWithAPrunedSelectedParent(t *testing.T) {
+	const pruningPoint = 40
 	transaction := &externalapi.DomainTransaction{Payload: []byte("anticone")}
 	containingBlock := externalapi.NewDomainHashFromByteArray(&[externalapi.DomainHashSize]byte{0xaa})
-	fakeConsensus := &prunedParentConsensus{
-		verdictConsensus: &verdictConsensus{longChainConsensus: newLongChainConsensus(100),
-			transaction: transaction, mergedAt: 42, acceptedThen: true},
-		containingBlock: containingBlock,
-		pruningPoint:    40,
-	}
-	context := &rpccontext.Context{Config: config.DefaultConfig(), Domain: prunedParentDomain{consensus: fakeConsensus}}
 
-	acceptance, err := findTransactionAcceptance(context, containingBlock, consensushashing.TransactionID(transaction))
-	if err != nil {
-		t.Fatalf("findTransactionAcceptance: %+v", err)
+	tests := []struct {
+		name             string
+		mergedAt         int
+		acceptedThen     bool
+		pruningPointErr  error
+		wantAccepting    int // index of the reported chain block, -1 for none
+		wantInconclusive bool
+	}{
+		{name: "accepted above the pruning point", mergedAt: pruningPoint + 2, acceptedThen: true, wantAccepting: pruningPoint + 2},
+		{name: "accepted at the pruning point", mergedAt: pruningPoint, acceptedThen: true, wantAccepting: -1, wantInconclusive: true},
+		{name: "rejected above the pruning point", mergedAt: pruningPoint + 2, wantAccepting: -1, wantInconclusive: true},
+		{name: "not merged above the pruning point", mergedAt: -1, wantAccepting: -1, wantInconclusive: true},
+		{name: "pruning point unreadable", mergedAt: pruningPoint + 2, acceptedThen: true, pruningPointErr: errors.New("unreadable"),
+			wantAccepting: -1, wantInconclusive: true},
 	}
-	if !acceptance.accepted || acceptance.acceptingBlock == nil || !acceptance.acceptingBlock.Equal(fakeConsensus.chain[42]) ||
-		acceptance.inconclusive {
-		t.Fatalf("got accepting block %v, accepted %t, inconclusive %t; want block %s accepted",
-			acceptance.acceptingBlock, acceptance.accepted, acceptance.inconclusive, fakeConsensus.chain[42])
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			fakeConsensus := &prunedParentConsensus{
+				verdictConsensus: &verdictConsensus{longChainConsensus: newLongChainConsensus(100),
+					transaction: transaction, mergedAt: test.mergedAt, acceptedThen: test.acceptedThen},
+				containingBlock: containingBlock,
+				pruningPoint:    pruningPoint,
+				pruningPointErr: test.pruningPointErr,
+			}
+			context := &rpccontext.Context{Config: config.DefaultConfig(), Domain: prunedParentDomain{consensus: fakeConsensus}}
+
+			acceptance, err := findTransactionAcceptance(context, containingBlock, consensushashing.TransactionID(transaction))
+			if err != nil {
+				t.Fatalf("findTransactionAcceptance: %+v", err)
+			}
+			var wantAccepting *externalapi.DomainHash
+			if test.wantAccepting >= 0 {
+				wantAccepting = fakeConsensus.chain[test.wantAccepting]
+			}
+			gotAcceptingOK := (acceptance.acceptingBlock == nil && wantAccepting == nil) ||
+				(acceptance.acceptingBlock != nil && acceptance.acceptingBlock.Equal(wantAccepting))
+			if !gotAcceptingOK || acceptance.accepted != (wantAccepting != nil) || acceptance.inconclusive != test.wantInconclusive {
+				t.Fatalf("got accepting block %v, accepted %t, inconclusive %t; want block %v, inconclusive %t",
+					acceptance.acceptingBlock, acceptance.accepted, acceptance.inconclusive, wantAccepting, test.wantInconclusive)
+			}
+		})
 	}
 }

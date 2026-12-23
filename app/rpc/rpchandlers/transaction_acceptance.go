@@ -104,15 +104,21 @@ func findTransactionAcceptance(context *rpccontext.Context, containingBlock *ext
 	// room from a chain that ended.
 	chainPath, err := context.Domain.Consensus().GetVirtualSelectedParentChainFromBlockWithLimit(
 		containingBlock, maxChainBlocksSearchedForAcceptance+1, 0)
+	fromPruningPoint := false
 	if errors.Is(err, model.ErrChainMeetsAtVirtualGenesis) {
-		// The containing block is in the anticone of the pruning point and its selected parent was
-		// pruned. The chain block that merged it has it in its past, so it is above the pruning point:
-		// search from there.
+		// The containing block was in the anticone of the pruning point when it was inserted, and its
+		// selected parent was pruned. Search up from the current pruning point. The chain block that
+		// merged it may be at or below that point by now, and another block carrying the transaction
+		// may have had it accepted there, so only an acceptance found above it is an answer.
+		fromPruningPoint = true
 		var pruningPoint *externalapi.DomainHash
 		pruningPoint, err = context.Domain.Consensus().PruningPoint()
 		if err == nil {
 			chainPath, err = context.Domain.Consensus().GetVirtualSelectedParentChainFromBlockWithLimit(
 				pruningPoint, maxChainBlocksSearchedForAcceptance+1, 0)
+		}
+		if err != nil {
+			return &transactionAcceptance{inconclusive: true}, nil
 		}
 	}
 	if err != nil {
@@ -156,6 +162,10 @@ func findTransactionAcceptance(context *rpccontext.Context, containingBlock *ext
 		}
 	}
 
+	if fromPruningPoint {
+		// The chain at and below the pruning point was not searched.
+		return &transactionAcceptance{inconclusive: true}, nil
+	}
 	if firstRejection != nil {
 		return &transactionAcceptance{acceptingBlock: firstRejection, accepted: false}, nil
 	}
