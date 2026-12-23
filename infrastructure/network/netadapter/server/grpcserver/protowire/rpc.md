@@ -925,7 +925,7 @@ parent chain from some startHash to this htnd&#39;s current virtual
 | ----- | ---- | ----- | ----------- |
 | startHash | [string](#string) |  |  |
 | includeAcceptedTransactionIds | [bool](#bool) |  |  |
-| maxAddedChainBlocks | [uint64](#uint64) |  | The largest number of added chain blocks to return, lowest first. 0 asks for no limit. The node has its own maximum (--rpc-max-chain-blocks), which applies in any case, so a response can hold fewer added chain blocks than asked for and still not reach the virtual. To read the whole chain, ask again with the last added hash as startHash while the response has truncated = true. |
+| maxAddedChainBlocks | [uint64](#uint64) |  | The largest number of added chain blocks to return, lowest first. 0 asks for no limit. The node has its own maximum (--rpc-max-chain-blocks), which applies in any case, so a response can hold fewer added chain blocks than asked for and still not reach the virtual. To read the whole chain, ask again with the last added hash as startHash while the response has truncated = true. A node without a maximum answers with the whole chain, and its truncated is false. This field does not bound removedChainBlockHashes; the node&#39;s maximum does: a startHash further than that off the selected parent chain is refused. A client that gets this refusal after a reorg deeper than the maximum starts again from an earlier chain block it kept. |
 
 
 
@@ -956,7 +956,7 @@ parent chain from some startHash to this htnd&#39;s current virtual
 
 | Field | Type | Label | Description |
 | ----- | ---- | ----- | ----------- |
-| removedChainBlockHashes | [string](#string) | repeated | The chain blocks that were removed, in high-to-low order |
+| removedChainBlockHashes | [string](#string) | repeated | The chain blocks that were removed, in high-to-low order. Take them off the end of the chain read so far, then append addedChainBlockHashes, and ask again from the last block of the result. A response can remove blocks and add none. |
 | addedChainBlockHashes | [string](#string) | repeated | The chain blocks that were added, in low-to-high order |
 | acceptedTransactionIds | [AcceptedTransactionIds](#protowire.AcceptedTransactionIds) | repeated | The transactions accepted by each block in addedChainBlockHashes. Will be filled only if `includeAcceptedTransactionIds = true` in the request. |
 | truncated | [bool](#bool) |  | True when more added chain blocks follow addedChainBlockHashes towards the virtual. Ask again with the last hash in addedChainBlockHashes as startHash to read the next page. |
