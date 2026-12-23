@@ -2,8 +2,10 @@ package rpchandlers
 
 import (
 	"github.com/HoosatNetwork/HTND/v2/app/rpc/rpccontext"
+	"github.com/HoosatNetwork/HTND/v2/domain/consensus/model"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/model/externalapi"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/utils/consensushashing"
+	"github.com/pkg/errors"
 )
 
 // maxChainBlocksSearchedForAcceptance bounds how far up the selected chain to look for the chain
@@ -102,6 +104,17 @@ func findTransactionAcceptance(context *rpccontext.Context, containingBlock *ext
 	// room from a chain that ended.
 	chainPath, err := context.Domain.Consensus().GetVirtualSelectedParentChainFromBlockWithLimit(
 		containingBlock, maxChainBlocksSearchedForAcceptance+1, 0)
+	if errors.Is(err, model.ErrChainMeetsAtVirtualGenesis) {
+		// The containing block is in the anticone of the pruning point and its selected parent was
+		// pruned. The chain block that merged it has it in its past, so it is above the pruning point:
+		// search from there.
+		var pruningPoint *externalapi.DomainHash
+		pruningPoint, err = context.Domain.Consensus().PruningPoint()
+		if err == nil {
+			chainPath, err = context.Domain.Consensus().GetVirtualSelectedParentChainFromBlockWithLimit(
+				pruningPoint, maxChainBlocksSearchedForAcceptance+1, 0)
+		}
+	}
 	if err != nil {
 		// The containing block is not reachable from the selected chain - it has not been merged, so
 		// there is no verdict yet rather than a failure.

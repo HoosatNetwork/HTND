@@ -182,6 +182,15 @@ func (dtm *dagTraversalManager) CalculateChainPathWithLimit(stagingArea *model.S
 		current = currentGHOSTDAGData.SelectedParent()
 	}
 
+	// The virtual genesis is the root of the reachability tree, so it is on every selected parent
+	// chain, but it is not a block. A walk up from it goes through the reachability tree, which on a
+	// node synced from a pruning proof holds headers of higher proof levels, not consecutive chain
+	// blocks. Rusty-kaspa refuses a start whose selected parent chain does not hold its retention root
+	// (consensus/src/consensus/mod.rs, get_virtual_chain_from_block).
+	if current.Equal(model.VirtualGenesisBlockHash) {
+		return nil, errors.Wrapf(model.ErrChainMeetsAtVirtualGenesis, "block %s", fromBlockHash)
+	}
+
 	// Walk up from the common ancestor towards toBlockHash, one chain block at a time
 	var added []*externalapi.DomainHash
 	for (maxAdded == 0 || uint64(len(added)) < maxAdded) && !current.Equal(toBlockHash) {

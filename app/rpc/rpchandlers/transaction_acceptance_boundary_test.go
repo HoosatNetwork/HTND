@@ -4,9 +4,11 @@ import (
 	"testing"
 
 	"github.com/HoosatNetwork/HTND/v2/app/rpc/rpccontext"
+	"github.com/HoosatNetwork/HTND/v2/domain/consensus/model"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/model/externalapi"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/utils/consensushashing"
 	"github.com/HoosatNetwork/HTND/v2/infrastructure/config"
+	"github.com/pkg/errors"
 )
 
 // verdictConsensus has a chain in which one chain block merged the transaction, accepted or rejected.
@@ -87,5 +89,58 @@ func TestTransactionAcceptanceSearchBoundaries(t *testing.T) {
 					wantAccepting, test.wantAccepted, test.wantInconclusive)
 			}
 		})
+	}
+}
+
+// prunedParentConsensus is verdictConsensus for a containing block whose selected parent was pruned:
+// its selected parent chain meets the virtual's only at the virtual genesis.
+type prunedParentConsensus struct {
+	*verdictConsensus
+	containingBlock *externalapi.DomainHash
+	pruningPoint    int
+}
+
+func (c *prunedParentConsensus) GetVirtualSelectedParentChainFromBlockWithLimit(blockHash *externalapi.DomainHash,
+	maxAdded, maxRemoved uint64,
+) (*externalapi.SelectedChainPath, error) {
+	if blockHash.Equal(c.containingBlock) {
+		return nil, errors.Wrapf(model.ErrChainMeetsAtVirtualGenesis, "block %s", blockHash)
+	}
+	return c.verdictConsensus.GetVirtualSelectedParentChainFromBlockWithLimit(blockHash, maxAdded, maxRemoved)
+}
+
+func (c *prunedParentConsensus) PruningPoint() (*externalapi.DomainHash, error) {
+	return c.chain[c.pruningPoint], nil
+}
+
+type prunedParentDomain struct {
+	longChainDomain
+	consensus *prunedParentConsensus
+}
+
+func (d prunedParentDomain) Consensus() externalapi.Consensus { return d.consensus }
+
+// TestTransactionAcceptanceOfABlockWithAPrunedSelectedParent pins that the transaction of a block in
+// the anticone of the pruning point, whose selected parent chain meets the virtual's only at the
+// virtual genesis, is found accepted by the chain block above the pruning point that merged it.
+func TestTransactionAcceptanceOfABlockWithAPrunedSelectedParent(t *testing.T) {
+	transaction := &externalapi.DomainTransaction{Payload: []byte("anticone")}
+	containingBlock := externalapi.NewDomainHashFromByteArray(&[externalapi.DomainHashSize]byte{0xaa})
+	fakeConsensus := &prunedParentConsensus{
+		verdictConsensus: &verdictConsensus{longChainConsensus: newLongChainConsensus(100),
+			transaction: transaction, mergedAt: 42, acceptedThen: true},
+		containingBlock: containingBlock,
+		pruningPoint:    40,
+	}
+	context := &rpccontext.Context{Config: config.DefaultConfig(), Domain: prunedParentDomain{consensus: fakeConsensus}}
+
+	acceptance, err := findTransactionAcceptance(context, containingBlock, consensushashing.TransactionID(transaction))
+	if err != nil {
+		t.Fatalf("findTransactionAcceptance: %+v", err)
+	}
+	if !acceptance.accepted || acceptance.acceptingBlock == nil || !acceptance.acceptingBlock.Equal(fakeConsensus.chain[42]) ||
+		acceptance.inconclusive {
+		t.Fatalf("got accepting block %v, accepted %t, inconclusive %t; want block %s accepted",
+			acceptance.acceptingBlock, acceptance.accepted, acceptance.inconclusive, fakeConsensus.chain[42])
 	}
 }
