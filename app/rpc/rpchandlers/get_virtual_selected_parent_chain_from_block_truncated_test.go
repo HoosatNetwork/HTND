@@ -131,6 +131,63 @@ func TestVirtualSelectedParentChainStopOnNotTruncated(t *testing.T) {
 	}
 }
 
+// reorgPathConsensus answers every start with the same removed and added chain blocks.
+type reorgPathConsensus struct {
+	externalapi.Consensus
+	removed, added []*externalapi.DomainHash
+}
+
+func (c *reorgPathConsensus) GetVirtualSelectedParentChainFromBlockWithLimit(_ *externalapi.DomainHash,
+	maxAdded, _ uint64,
+) (*externalapi.SelectedChainPath, error) {
+	added := c.added
+	if maxAdded != 0 && uint64(len(added)) > maxAdded {
+		added = added[:maxAdded]
+	}
+	return &externalapi.SelectedChainPath{Removed: c.removed, Added: added}, nil
+}
+
+type reorgPathDomain struct {
+	domain.Domain
+	consensus *reorgPathConsensus
+}
+
+func (d reorgPathDomain) Consensus() externalapi.Consensus { return d.consensus }
+
+// TestVirtualSelectedParentChainTruncatedCountsOnlyAdded pins that removed chain blocks do not count
+// towards the limit: after a reorg a response that removes more blocks than the limit and adds no
+// more than it is complete, including one that removes blocks and adds none.
+func TestVirtualSelectedParentChainTruncatedCountsOnlyAdded(t *testing.T) {
+	hashes := newLongChainConsensus(20).chain
+	zeroHash := (&externalapi.DomainHash{}).String()
+	const limit = 2
+
+	tests := []struct {
+		name           string
+		removed, added int
+		wantAdded      int
+		wantTruncated  bool
+	}{
+		{name: "removes more than the limit, adds fewer", removed: 5, added: 1, wantAdded: 1, wantTruncated: false},
+		{name: "removes more than the limit, adds the limit", removed: 5, added: 2, wantAdded: 2, wantTruncated: false},
+		{name: "removes blocks, adds none", removed: 3, added: 0, wantAdded: 0, wantTruncated: false},
+		{name: "removes blocks, adds more than the limit", removed: 3, added: 5, wantAdded: 2, wantTruncated: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			fakeConsensus := &reorgPathConsensus{removed: hashes[:test.removed], added: hashes[10 : 10+test.added]}
+			ctx := &rpccontext.Context{Config: config.DefaultConfig(), Domain: reorgPathDomain{consensus: fakeConsensus}}
+
+			resp := callVSPCResponse(t, ctx, zeroHash, false, limit)
+			if len(resp.RemovedChainBlockHashes) != test.removed || len(resp.AddedChainBlockHashes) != test.wantAdded ||
+				resp.Truncated != test.wantTruncated {
+				t.Fatalf("got %d removed, %d added, truncated %t; want %d, %d, %t", len(resp.RemovedChainBlockHashes),
+					len(resp.AddedChainBlockHashes), resp.Truncated, test.removed, test.wantAdded, test.wantTruncated)
+			}
+		})
+	}
+}
+
 type truncatedTestDomain struct {
 	domain.Domain
 	consensus testapi.TestConsensus
