@@ -2,6 +2,7 @@ package main
 
 import (
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -11,6 +12,13 @@ import (
 	"github.com/HoosatNetwork/HTND/v2/infrastructure/network/netadapter/server/grpcserver/protowire"
 	"github.com/pkg/errors"
 )
+
+// optionalTrailingParameters is, for a command whose request gained fields at its end, how many of its
+// last parameters may be left out, so that calls written before those fields existed keep working.
+var optionalTrailingParameters = map[string]int{
+	// maxAddedChainBlocks, added in 2.19.4; 0 asks for the node's own maximum.
+	"GetVirtualSelectedParentChainFromBlock": 1,
+}
 
 func parseCommand(args []string, commandDescs []*commandDescription) (*protowire.HoosatdMessage, error) {
 	commandName, parameterStrings := args[0], args[1:]
@@ -24,6 +32,12 @@ func parseCommand(args []string, commandDescs []*commandDescription) (*protowire
 	}
 	if commandDesc == nil {
 		return nil, errors.Errorf("unknown command: %s. Use --list-commands to list all commands", commandName)
+	}
+	if missing := len(commandDesc.parameters) - len(parameterStrings); missing > 0 &&
+		missing <= optionalTrailingParameters[commandName] {
+		// "-" stands for the zero value, which is what the node reads when a field is left out.
+		parameterStrings = append(parameterStrings[:len(parameterStrings):len(parameterStrings)],
+			slices.Repeat([]string{"-"}, missing)...)
 	}
 	if len(parameterStrings) != len(commandDesc.parameters) {
 		return nil, errors.Errorf("command '%s' expects %d parameters but got %d",
