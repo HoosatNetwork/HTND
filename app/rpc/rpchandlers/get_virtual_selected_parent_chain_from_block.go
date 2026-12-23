@@ -6,6 +6,7 @@ import (
 	"github.com/HoosatNetwork/HTND/v2/app/appmessage"
 	"github.com/HoosatNetwork/HTND/v2/app/rpc/rpccontext"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/database"
+	"github.com/HoosatNetwork/HTND/v2/domain/consensus/model"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/model/externalapi"
 	"github.com/HoosatNetwork/HTND/v2/infrastructure/network/netadapter/router"
 	"github.com/pkg/errors"
@@ -19,6 +20,15 @@ func HandleGetVirtualSelectedParentChainFromBlock(context *rpccontext.Context, _
 	if err != nil {
 		errorMessage := &appmessage.GetVirtualSelectedParentChainFromBlockResponseMessage{}
 		errorMessage.Error = appmessage.RPCErrorf("Could not parse startHash: %s", err)
+		return errorMessage, nil
+	}
+
+	// The virtual genesis is the root of the reachability tree, not a block. Consensus stages it as
+	// valid, so it would pass as a start, and a walk up from it goes through the reachability tree,
+	// which on a node synced from a pruning proof also holds headers of higher proof levels.
+	if startHash.Equal(model.VirtualGenesisBlockHash) {
+		errorMessage := &appmessage.GetVirtualSelectedParentChainFromBlockResponseMessage{}
+		errorMessage.Error = appmessage.RPCErrorf("startHash %s is not a block", startHash)
 		return errorMessage, nil
 	}
 
