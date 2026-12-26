@@ -78,5 +78,15 @@ ceiling below the largest legitimate message will reject honest peers and stall 
 measured what that maximum actually is on this chain — which is exactly why the defaults were left
 alone rather than guessed downward (HTN-166).
 
+`--rpc-max-chain-blocks` (default 10000, `0` = no maximum) bounds one
+`GetVirtualSelectedParentChainFromBlock` response. A client that wants a longer chain asks again from the
+last chain block it got while the response has `truncated = true`. The same maximum bounds how far the
+start block may be off the selected parent chain: after a reorg deeper than that (at the default and 5
+blocks per second, about 33 minutes of chain) the node refuses the client's last block, and the client
+starts again from an earlier chain block it kept. A client that reads the whole chain in one call needs
+`0`, which is how 2.19.3 behaved. With accepted transaction ids requested, the response size follows the
+transaction volume, not only the number of chain blocks: keep `--rpc-max-message-size` above it, or lower
+`--rpc-max-chain-blocks` with it.
+
 There is still no public/authenticated endpoint split. Until there is, treat an exposed RPC port as
 something to put behind authentication or a trusted network, not as something to publish.

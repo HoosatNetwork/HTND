@@ -1,9 +1,12 @@
 package rpchandlers
 
 import (
+	"math"
+
 	"github.com/HoosatNetwork/HTND/v2/app/appmessage"
 	"github.com/HoosatNetwork/HTND/v2/app/rpc/rpccontext"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/database"
+	"github.com/HoosatNetwork/HTND/v2/domain/consensus/model"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/model/externalapi"
 	"github.com/HoosatNetwork/HTND/v2/infrastructure/network/netadapter/router"
 	"github.com/pkg/errors"
@@ -20,12 +23,37 @@ func HandleGetVirtualSelectedParentChainFromBlock(context *rpccontext.Context, _
 		return errorMessage, nil
 	}
 
-	virtualSelectedParentChain, err := context.Domain.Consensus().GetVirtualSelectedParentChainFromBlock(startHash)
+	// The virtual genesis is the root of the reachability tree, not a block. Consensus stages it as
+	// valid, so it would pass as a start, and a walk up from it goes through the reachability tree,
+	// which on a node synced from a pruning proof also holds headers of higher proof levels.
+	if startHash.Equal(model.VirtualGenesisBlockHash) {
+		errorMessage := &appmessage.GetVirtualSelectedParentChainFromBlockResponseMessage{}
+		errorMessage.Error = appmessage.RPCErrorf("startHash %s is not a block", startHash)
+		return errorMessage, nil
+	}
+
+	limit := maxAddedChainBlocks(getVirtualSelectedParentChainFromBlockRequest.MaxAddedChainBlocks,
+		context.Config.RPCMaxChainBlocks)
+	queryLimit := limit
+	if limit > 0 && limit < math.MaxUint64 {
+		queryLimit = limit + 1
+	}
+
+	virtualSelectedParentChain, err := context.Domain.Consensus().GetVirtualSelectedParentChainFromBlockWithLimit(
+		startHash, queryLimit, context.Config.RPCMaxChainBlocks)
 	if err != nil {
 		response := &appmessage.GetVirtualSelectedParentChainFromBlockResponseMessage{}
 		response.Error = appmessage.RPCErrorf("Could not build virtual "+
 			"selected parent chain from %s: %s", getVirtualSelectedParentChainFromBlockRequest.StartHash, err)
 		return response, nil
+	}
+
+	truncated := limit > 0 && uint64(len(virtualSelectedParentChain.Added)) > limit
+	if truncated {
+		virtualSelectedParentChain = &externalapi.SelectedChainPath{
+			Added:   virtualSelectedParentChain.Added[:limit],
+			Removed: virtualSelectedParentChain.Removed,
+		}
 	}
 
 	chainChangedNotification, err := context.ConvertVirtualSelectedParentChainChangesToChainChangedNotificationMessage(virtualSelectedParentChain, getVirtualSelectedParentChainFromBlockRequest.IncludeAcceptedTransactionIDs)
@@ -62,5 +90,18 @@ func HandleGetVirtualSelectedParentChainFromBlock(context *rpccontext.Context, _
 	response := appmessage.NewGetVirtualSelectedParentChainFromBlockResponseMessage(
 		chainChangedNotification.RemovedChainBlockHashes, chainChangedNotification.AddedChainBlockHashes,
 		chainChangedNotification.AcceptedTransactionIDs)
+	response.Truncated = truncated
 	return response, nil
+}
+
+// maxAddedChainBlocks returns the number of added chain blocks to answer with: the smaller of what the
+// request asks for and what the node allows. 0 means no limit in both, and in the result.
+func maxAddedChainBlocks(requested, nodeMaximum uint64) uint64 {
+	if requested == 0 {
+		return nodeMaximum
+	}
+	if nodeMaximum == 0 {
+		return requested
+	}
+	return min(requested, nodeMaximum)
 }
