@@ -2,7 +2,6 @@ package reachabilitymanager
 
 import (
 	"math"
-	"sort"
 	"strings"
 	"time"
 
@@ -156,27 +155,29 @@ func (rt *reachabilityManager) FindNextAncestor(stagingArea *model.StagingArea,
 		return nil, err
 	}
 
-	// Sort children by their interval start to ensure binary search works correctly
-	// The binary search in findAncestorOfNode assumes children are sorted by interval.Start
-	// We make a copy to avoid modifying the stored data
-	sortedChildren := make([]*externalapi.DomainHash, len(childrenOfAncestor))
-	copy(sortedChildren, childrenOfAncestor)
-	sort.Slice(sortedChildren, func(i, j int) bool {
-		iInterval, err := rt.interval(stagingArea, sortedChildren[i])
-		if err != nil {
-			log.Errorf("Failed to get interval for child %s: %v", sortedChildren[i], err)
-			return false
-		}
-		jInterval, err := rt.interval(stagingArea, sortedChildren[j])
-		if err != nil {
-			log.Errorf("Failed to get interval for child %s: %v", sortedChildren[j], err)
-			return false
-		}
-		return iInterval.Start < jInterval.Start
-	})
+	descendantInterval, err := rt.interval(stagingArea, descendant)
+	if err != nil {
+		return nil, err
+	}
 
-	nextAncestor, ok := rt.findAncestorOfNode(stagingArea, sortedChildren, descendant)
-	if !ok {
+	// The answer is the child with the largest interval start that is not above the end of the
+	// descendant's interval: the child a binary search over the children sorted by start finds. One
+	// pass finds the same child in whatever order the children are stored, without the copy and the
+	// sort, which cost an allocation and O(d log d) interval reads on every call for an ancestor with d
+	// children. A failed interval read is returned rather than logged and skipped.
+	var nextAncestor *externalapi.DomainHash
+	var nextAncestorStart uint64
+	for _, child := range childrenOfAncestor {
+		childInterval, err := rt.interval(stagingArea, child)
+		if err != nil {
+			return nil, err
+		}
+		if childInterval.Start <= descendantInterval.End &&
+			(nextAncestor == nil || childInterval.Start > nextAncestorStart) {
+			nextAncestor, nextAncestorStart = child, childInterval.Start
+		}
+	}
+	if nextAncestor == nil {
 		return nil, errors.Errorf("ancestor is not an ancestor of descendant")
 	}
 

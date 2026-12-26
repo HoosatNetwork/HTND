@@ -16,6 +16,7 @@ func (x *HoosatdMessage_GetVirtualSelectedParentChainFromBlockRequest) fromAppMe
 	x.GetVirtualSelectedParentChainFromBlockRequest = &GetVirtualSelectedParentChainFromBlockRequestMessage{
 		StartHash:                     message.StartHash,
 		IncludeAcceptedTransactionIds: message.IncludeAcceptedTransactionIDs,
+		MaxAddedChainBlocks:           message.MaxAddedChainBlocks,
 	}
 	return nil
 }
@@ -27,6 +28,7 @@ func (x *GetVirtualSelectedParentChainFromBlockRequestMessage) toAppMessage() (a
 	return &appmessage.GetVirtualSelectedParentChainFromBlockRequestMessage{
 		StartHash:                     x.StartHash,
 		IncludeAcceptedTransactionIDs: x.IncludeAcceptedTransactionIds,
+		MaxAddedChainBlocks:           x.MaxAddedChainBlocks,
 	}, nil
 }
 
@@ -46,6 +48,7 @@ func (x *HoosatdMessage_GetVirtualSelectedParentChainFromBlockResponse) fromAppM
 		RemovedChainBlockHashes: message.RemovedChainBlockHashes,
 		AddedChainBlockHashes:   message.AddedChainBlockHashes,
 		AcceptedTransactionIds:  make([]*AcceptedTransactionIds, len(message.AcceptedTransactionIDs)),
+		Truncated:               message.Truncated,
 		Error:                   err,
 	}
 	for i, acceptedTransactionIDs := range message.AcceptedTransactionIDs {
@@ -73,6 +76,7 @@ func (x *GetVirtualSelectedParentChainFromBlockResponseMessage) toAppMessage() (
 		RemovedChainBlockHashes: x.RemovedChainBlockHashes,
 		AddedChainBlockHashes:   x.AddedChainBlockHashes,
 		AcceptedTransactionIDs:  make([]*appmessage.AcceptedTransactionIDs, len(x.AcceptedTransactionIds)),
+		Truncated:               x.Truncated,
 		Error:                   rpcErr,
 	}
 

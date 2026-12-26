@@ -2,8 +2,10 @@ package rpchandlers
 
 import (
 	"github.com/HoosatNetwork/HTND/v2/app/rpc/rpccontext"
+	"github.com/HoosatNetwork/HTND/v2/domain/consensus/model"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/model/externalapi"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/utils/consensushashing"
+	"github.com/pkg/errors"
 )
 
 // maxChainBlocksSearchedForAcceptance bounds how far up the selected chain to look for the chain
@@ -98,7 +100,27 @@ type transactionAcceptance struct {
 func findTransactionAcceptance(context *rpccontext.Context, containingBlock *externalapi.DomainHash,
 	transactionID *externalapi.DomainTransactionID,
 ) (*transactionAcceptance, error) {
-	chainPath, err := context.Domain.Consensus().GetVirtualSelectedParentChainFromBlock(containingBlock)
+	// One chain block more than is searched, so that the loop below can tell a search that ran out of
+	// room from a chain that ended.
+	chainPath, err := context.Domain.Consensus().GetVirtualSelectedParentChainFromBlockWithLimit(
+		containingBlock, maxChainBlocksSearchedForAcceptance+1, 0)
+	fromPruningPoint := false
+	if errors.Is(err, model.ErrChainMeetsAtVirtualGenesis) {
+		// The containing block was in the anticone of the pruning point when it was inserted, and its
+		// selected parent was pruned. Search up from the current pruning point. The chain block that
+		// merged it may be at or below that point by now, and another block carrying the transaction
+		// may have had it accepted there, so only an acceptance found above it is an answer.
+		fromPruningPoint = true
+		var pruningPoint *externalapi.DomainHash
+		pruningPoint, err = context.Domain.Consensus().PruningPoint()
+		if err == nil {
+			chainPath, err = context.Domain.Consensus().GetVirtualSelectedParentChainFromBlockWithLimit(
+				pruningPoint, maxChainBlocksSearchedForAcceptance+1, 0)
+		}
+		if err != nil {
+			return &transactionAcceptance{inconclusive: true}, nil
+		}
+	}
 	if err != nil {
 		// The containing block is not reachable from the selected chain - it has not been merged, so
 		// there is no verdict yet rather than a failure.
@@ -140,6 +162,10 @@ func findTransactionAcceptance(context *rpccontext.Context, containingBlock *ext
 		}
 	}
 
+	if fromPruningPoint {
+		// The chain at and below the pruning point was not searched.
+		return &transactionAcceptance{inconclusive: true}, nil
+	}
 	if firstRejection != nil {
 		return &transactionAcceptance{acceptingBlock: firstRejection, accepted: false}, nil
 	}

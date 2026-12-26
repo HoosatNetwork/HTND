@@ -23,3 +23,18 @@ func (csm *consensusStateManager) GetVirtualSelectedParentChainFromBlock(staging
 
 	return csm.dagTraversalManager.CalculateChainPath(stagingArea, blockHash, virtualSelectedParent)
 }
+
+// GetVirtualSelectedParentChainFromBlockWithLimit is GetVirtualSelectedParentChainFromBlock
+// with at most maxAdded added chain blocks, the lowest ones. A blockHash more than maxRemoved blocks
+// off the selected parent chain is an error. For both limits 0 means no limit.
+func (csm *consensusStateManager) GetVirtualSelectedParentChainFromBlockWithLimit(stagingArea *model.StagingArea,
+	blockHash *externalapi.DomainHash, maxAdded, maxRemoved uint64,
+) (*externalapi.SelectedChainPath, error) {
+	virtualGHOSTDAGData, err := csm.ghostdagDataStore.Get(csm.databaseContext, stagingArea, model.VirtualBlockHash, false)
+	if err != nil {
+		return nil, err
+	}
+	virtualSelectedParent := virtualGHOSTDAGData.SelectedParent()
+
+	return csm.dagTraversalManager.CalculateChainPathWithLimit(stagingArea, blockHash, virtualSelectedParent, maxAdded, maxRemoved)
+}
