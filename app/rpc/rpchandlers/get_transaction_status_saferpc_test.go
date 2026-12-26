@@ -10,7 +10,6 @@ import (
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/model/externalapi"
 	"github.com/HoosatNetwork/HTND/v2/domain/miningmanager"
 	"github.com/HoosatNetwork/HTND/v2/infrastructure/config"
-	"github.com/pkg/errors"
 )
 
 type emptyMempool struct{ miningmanager.MiningManager }
@@ -27,7 +26,7 @@ type scanCountingConsensus struct {
 }
 
 func (c *scanCountingConsensus) GetVirtualSelectedParent() (*externalapi.DomainHash, error) {
-	return nil, errors.New("no chain") // the recent-acceptance walk finds nothing
+	return config.DefaultConfig().NetParams().GenesisHash, nil // the recent-acceptance walk finds nothing
 }
 
 func (c *scanCountingConsensus) GetBlockByTransactionID(*externalapi.DomainTransactionID,

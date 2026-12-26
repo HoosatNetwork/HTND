@@ -85,6 +85,15 @@ func HandleGetTransactionStatus(context *rpccontext.Context, _ *router.Router, r
 		// a wallet the transaction does not exist here, which may be false, and which it may act on by
 		// rebroadcasting or by treating its funds as unspent.
 		if errors.Is(err, consensus.ErrTransactionNotInAnyBlock) {
+			if recentUnread {
+				// The scan passes over blocks it cannot read, so with an unread chain it proves nothing.
+				response := &appmessage.GetTransactionStatusResponseMessage{
+					Status: appmessage.TransactionStatusUnknown,
+				}
+				response.Error = appmessage.RPCErrorf("transaction %s was not found, but the search of the last "+
+					"%d chain blocks could not be completed", transactionID, maxChainBlocksSearchedFromTip)
+				return response, nil
+			}
 			return appmessage.NewGetTransactionStatusResponseMessage(
 				appmessage.TransactionStatusNotFound, emptyHash, 0), nil
 		}

@@ -52,6 +52,11 @@ func findRecentlyAcceptedTransaction(context *rpccontext.Context,
 	}
 
 	for i := 0; i < maxChainBlocksSearchedFromTip && current != nil; i++ {
+		if current.Equal(context.Config.NetParams().GenesisHash) {
+			// The genesis merged nothing and has no acceptance data to miss.
+			return nil, unread
+		}
+
 		acceptanceData, acceptanceErr := context.Domain.Consensus().GetBlockAcceptanceData(current)
 		if acceptanceErr == nil {
 			if _, accepted := verdictForTransaction(acceptanceData, transactionID); accepted {
@@ -60,13 +65,10 @@ func findRecentlyAcceptedTransaction(context *rpccontext.Context,
 		}
 
 		blockInfo, err := context.Domain.Consensus().GetBlockInfo(current)
-		if err != nil {
+		if err != nil || blockInfo.SelectedParent == nil {
+			// A block this node does not hold, or holds without its parent data, ends the walk before the
+			// window is searched.
 			return nil, true
-		}
-		if blockInfo.SelectedParent == nil {
-			// The genesis merged nothing, so it holds no acceptance to miss. A block this node does not have
-			// ends the walk before the window is searched.
-			return nil, unread || !blockInfo.Exists
 		}
 		unread = unread || acceptanceErr != nil
 		current = blockInfo.SelectedParent

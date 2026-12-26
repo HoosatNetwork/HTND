@@ -6,8 +6,10 @@ import (
 
 	"github.com/HoosatNetwork/HTND/v2/app/appmessage"
 	"github.com/HoosatNetwork/HTND/v2/app/rpc/rpccontext"
+	"github.com/HoosatNetwork/HTND/v2/domain/consensus"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/model/externalapi"
 	"github.com/HoosatNetwork/HTND/v2/domain/consensus/utils/consensushashing"
+	"github.com/HoosatNetwork/HTND/v2/domain/dagconfig"
 	"github.com/HoosatNetwork/HTND/v2/domain/miningmanager"
 	"github.com/HoosatNetwork/HTND/v2/infrastructure/config"
 	"github.com/pkg/errors"
@@ -22,6 +24,7 @@ type carrierConsensus struct {
 	tipErr        error
 	infoUnreadAt  int  // index of the chain block whose info cannot be read, 0 for none
 	noGenesis     bool // the chain ends in a block this node does not have
+	noCarrier     bool // the block scan finds no block with the transaction
 }
 
 func (c *carrierConsensus) GetVirtualSelectedParent() (*externalapi.DomainHash, error) {
@@ -29,7 +32,10 @@ func (c *carrierConsensus) GetVirtualSelectedParent() (*externalapi.DomainHash, 
 }
 
 func (c *carrierConsensus) GetBlockByTransactionID(*externalapi.DomainTransactionID) (*externalapi.DomainBlock, error) {
-	return config.DefaultConfig().NetParams().GenesisBlock, nil
+	if c.noCarrier {
+		return nil, consensus.ErrTransactionNotInAnyBlock
+	}
+	return dagconfig.DevnetParams.GenesisBlock, nil // any block that is not on the chain
 }
 
 func (c *carrierConsensus) GetBlockInfo(blockHash *externalapi.DomainHash) (*externalapi.BlockInfo, error) {
@@ -79,6 +85,7 @@ func TestTransactionStatusWithAnUnreadableRecentChain(t *testing.T) {
 		infoUnreadAt       int
 		noGenesis          bool
 		carrierInvalid     bool
+		noCarrier          bool
 		tipErr             error
 		safeRPC            bool
 		wantStatus         appmessage.TransactionStatus
@@ -98,6 +105,10 @@ func TestTransactionStatusWithAnUnreadableRecentChain(t *testing.T) {
 			wantStatus: appmessage.TransactionStatusUnknown, wantError: "could not be completed"},
 		{name: "invalid copy, all read", unreadAt: -1, mergedAt: -1, carrierInvalid: true,
 			wantStatus: appmessage.TransactionStatusInvalid},
+		{name: "in no block, unread block", unreadAt: 3, mergedAt: -1, noCarrier: true,
+			wantStatus: appmessage.TransactionStatusUnknown, wantError: "could not be completed"},
+		{name: "in no block, all read", unreadAt: -1, mergedAt: -1, noCarrier: true,
+			wantStatus: appmessage.TransactionStatusNotFound},
 		{name: "genesis unread, copy not merged", unreadAt: 0, mergedAt: -1, wantStatus: appmessage.TransactionStatusPending},
 		{name: "all read, copy rejected", unreadAt: -1, mergedAt: 7, wantStatus: appmessage.TransactionStatusInvalid},
 		{name: "safe RPC, unread block", unreadAt: 3, mergedAt: -1, safeRPC: true,
@@ -120,6 +131,10 @@ func TestTransactionStatusWithAnUnreadableRecentChain(t *testing.T) {
 				tipErr:        test.tipErr,
 				infoUnreadAt:  test.infoUnreadAt,
 				noGenesis:     test.noGenesis,
+				noCarrier:     test.noCarrier,
+			}
+			if !test.noGenesis {
+				fakeConsensus.chain[0] = config.DefaultConfig().NetParams().GenesisHash
 			}
 			if test.carrierInvalid {
 				fakeConsensus.carrierStatus = externalapi.StatusInvalid
@@ -143,5 +158,40 @@ func TestTransactionStatusWithAnUnreadableRecentChain(t *testing.T) {
 					status.Status, gotError, test.wantStatus, test.wantError)
 			}
 		})
+	}
+}
+
+type realDomain struct {
+	longChainDomain
+	consensus externalapi.Consensus
+}
+
+func (d realDomain) Consensus() externalapi.Consensus { return d.consensus }
+
+// TestRecentSearchReachesGenesis pins that a chain shorter than the window counts as read, although the genesis
+// has no acceptance data.
+func TestRecentSearchReachesGenesis(t *testing.T) {
+	cfg := config.DefaultConfig()
+	params := *cfg.NetParams()
+	params.SkipProofOfWork = true
+	testConsensus, teardown, err := consensus.NewFactory().NewTestConsensus(
+		&consensus.Config{Params: params}, "TestRecentSearchReachesGenesis")
+	if err != nil {
+		t.Fatalf("NewTestConsensus: %+v", err)
+	}
+	defer teardown(false)
+
+	tip := cfg.NetParams().GenesisHash
+	for range 3 {
+		tip, _, err = testConsensus.AddBlock([]*externalapi.DomainHash{tip}, nil, nil)
+		if err != nil {
+			t.Fatalf("AddBlock: %+v", err)
+		}
+	}
+
+	context := &rpccontext.Context{Config: cfg, Domain: realDomain{consensus: testConsensus}}
+	acceptance, unread := findRecentlyAcceptedTransaction(context, &externalapi.DomainTransactionID{})
+	if acceptance != nil || unread {
+		t.Fatalf("got acceptance %v, unread %t for a chain that was read to its genesis", acceptance, unread)
 	}
 }
