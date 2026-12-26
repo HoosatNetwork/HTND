@@ -52,8 +52,9 @@ func HandleGetTransactionStatus(context *rpccontext.Context, _ *router.Router, r
 	// A transaction accepted by a recent chain block is found from its acceptance data, without scanning
 	// every block this node holds. That is the transaction a wallet asks about: one it sent a minute
 	// ago, which left the mempool because a block carrying it was merged.
-	if acceptance := findRecentlyAcceptedTransaction(context, transactionID); acceptance != nil {
-		return transactionStatusResponse(context, acceptance)
+	recentAcceptance, recentUnread := findRecentlyAcceptedTransaction(context, transactionID)
+	if recentAcceptance != nil {
+		return transactionStatusResponse(context, recentAcceptance)
 	}
 
 	// The search below reads every block this node holds, which is why GetBlockByTransactionID is
@@ -62,6 +63,12 @@ func HandleGetTransactionStatus(context *rpccontext.Context, _ *router.Router, r
 	if context.Config.SafeRPC {
 		response := &appmessage.GetTransactionStatusResponseMessage{
 			Status: appmessage.TransactionStatusUnknown,
+		}
+		if recentUnread {
+			response.Error = appmessage.RPCErrorf("transaction %s is not in the mempool, and the search of the "+
+				"last %d chain blocks could not be completed; the full block search is disabled while the "+
+				"node is in safe RPC mode", transactionID, maxChainBlocksSearchedFromTip)
+			return response, nil
 		}
 		response.Error = appmessage.RPCErrorf("transaction %s is not in the mempool or accepted by the "+
 			"last %d chain blocks; the full block search is disabled while the node is in safe RPC mode",
@@ -78,6 +85,15 @@ func HandleGetTransactionStatus(context *rpccontext.Context, _ *router.Router, r
 		// a wallet the transaction does not exist here, which may be false, and which it may act on by
 		// rebroadcasting or by treating its funds as unspent.
 		if errors.Is(err, consensus.ErrTransactionNotInAnyBlock) {
+			if recentUnread {
+				// The scan passes over blocks it cannot read, so with an unread chain it proves nothing.
+				response := &appmessage.GetTransactionStatusResponseMessage{
+					Status: appmessage.TransactionStatusUnknown,
+				}
+				response.Error = appmessage.RPCErrorf("transaction %s was not found, but the search of the last "+
+					"%d chain blocks could not be completed", transactionID, maxChainBlocksSearchedFromTip)
+				return response, nil
+			}
 			return appmessage.NewGetTransactionStatusResponseMessage(
 				appmessage.TransactionStatusNotFound, emptyHash, 0), nil
 		}
@@ -118,7 +134,7 @@ func HandleGetTransactionStatus(context *rpccontext.Context, _ *router.Router, r
 
 	confirmations := confirmationsSince(selectedParentInfo.BlueScore, blockInfo.BlueScore)
 
-	if blockInfo.BlockStatus == externalapi.StatusInvalid {
+	if blockInfo.BlockStatus == externalapi.StatusInvalid && !recentUnread {
 		return appmessage.NewGetTransactionStatusResponseMessage(appmessage.TransactionStatusInvalid, emptyHash, 0), nil
 	}
 
@@ -132,15 +148,16 @@ func HandleGetTransactionStatus(context *rpccontext.Context, _ *router.Router, r
 		return nil, err
 	}
 
-	if acceptance.inconclusive {
-		// The node stopped looking before reaching a verdict. Unknown is the only honest answer: saying
-		// "pending" would be a claim about the transaction made from a fact about the search.
+	if acceptance.inconclusive || (recentUnread && !acceptance.accepted) {
+		// The node stopped looking, or could not read the chain, before reaching a verdict. Unknown is the
+		// only honest answer: saying "pending" would be a claim about the transaction made from a fact about
+		// the search.
 		response := &appmessage.GetTransactionStatusResponseMessage{
 			Status:        appmessage.TransactionStatusUnknown,
 			Confirmations: confirmations,
 		}
 		response.Error = appmessage.RPCErrorf("could not determine whether transaction %s was accepted: "+
-			"the search for the chain block that merged it was cut short", transactionID)
+			"the search for the chain block that merged it could not be completed", transactionID)
 		return response, nil
 	}
 	if acceptance.acceptingBlock == nil {
