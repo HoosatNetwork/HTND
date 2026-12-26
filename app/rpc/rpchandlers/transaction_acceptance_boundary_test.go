@@ -176,3 +176,84 @@ func TestTransactionAcceptanceOfABlockWithAPrunedSelectedParent(t *testing.T) {
 		})
 	}
 }
+
+// unreadableConsensus is verdictConsensus with a chain, or one chain block's acceptance data, that cannot be read.
+type unreadableConsensus struct {
+	*verdictConsensus
+	pathErr  error
+	unreadAt int
+}
+
+func (c *unreadableConsensus) GetVirtualSelectedParentChainFromBlockWithLimit(blockHash *externalapi.DomainHash,
+	maxAdded, maxRemoved uint64,
+) (*externalapi.SelectedChainPath, error) {
+	if c.pathErr != nil {
+		return nil, c.pathErr
+	}
+	return c.verdictConsensus.GetVirtualSelectedParentChainFromBlockWithLimit(blockHash, maxAdded, maxRemoved)
+}
+
+func (c *unreadableConsensus) GetBlockAcceptanceData(blockHash *externalapi.DomainHash) (externalapi.AcceptanceData, error) {
+	if c.unreadAt >= 0 && blockHash.Equal(c.chain[c.unreadAt]) {
+		return nil, errors.New("unreadable")
+	}
+	return c.verdictConsensus.GetBlockAcceptanceData(blockHash)
+}
+
+type unreadableDomain struct {
+	longChainDomain
+	consensus *unreadableConsensus
+}
+
+func (d unreadableDomain) Consensus() externalapi.Consensus { return d.consensus }
+
+// TestTransactionAcceptanceWithAnUnreadableChain pins that a search which could not read the chain, or a
+// part of it, reports only an acceptance it found: neither "not merged" nor "rejected" follows from a
+// chain that was not wholly read.
+func TestTransactionAcceptanceWithAnUnreadableChain(t *testing.T) {
+	transaction := &externalapi.DomainTransaction{Payload: []byte("unreadable")}
+
+	tests := []struct {
+		name               string
+		pathErr            error
+		unreadAt, mergedAt int // indexes of chain blocks, -1 for none
+		acceptedThen       bool
+		wantAccepting      int // index of the reported chain block, -1 for none
+		wantInconclusive   bool
+	}{
+		{name: "chain unreadable", pathErr: errors.New("unreadable"), unreadAt: -1, mergedAt: 5, acceptedThen: true,
+			wantAccepting: -1, wantInconclusive: true},
+		{name: "accepting block unreadable", unreadAt: 5, mergedAt: 5, acceptedThen: true,
+			wantAccepting: -1, wantInconclusive: true},
+		{name: "accepted above an unreadable block", unreadAt: 3, mergedAt: 5, acceptedThen: true, wantAccepting: 5},
+		{name: "rejected above an unreadable block", unreadAt: 3, mergedAt: 5, wantAccepting: -1, wantInconclusive: true},
+		{name: "rejected below an unreadable block", unreadAt: 5, mergedAt: 3, wantAccepting: -1, wantInconclusive: true},
+		{name: "all read, not merged", unreadAt: -1, mergedAt: -1, wantAccepting: -1},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			fakeConsensus := &unreadableConsensus{
+				verdictConsensus: &verdictConsensus{longChainConsensus: newLongChainConsensus(10),
+					transaction: transaction, mergedAt: test.mergedAt, acceptedThen: test.acceptedThen},
+				pathErr:  test.pathErr,
+				unreadAt: test.unreadAt,
+			}
+			context := &rpccontext.Context{Config: config.DefaultConfig(), Domain: unreadableDomain{consensus: fakeConsensus}}
+
+			acceptance, err := findTransactionAcceptance(context, &externalapi.DomainHash{}, consensushashing.TransactionID(transaction))
+			if err != nil {
+				t.Fatalf("findTransactionAcceptance: %+v", err)
+			}
+			var wantAccepting *externalapi.DomainHash
+			if test.wantAccepting >= 0 {
+				wantAccepting = fakeConsensus.chain[test.wantAccepting]
+			}
+			gotAcceptingOK := (acceptance.acceptingBlock == nil && wantAccepting == nil) ||
+				(acceptance.acceptingBlock != nil && acceptance.acceptingBlock.Equal(wantAccepting))
+			if !gotAcceptingOK || acceptance.accepted != (wantAccepting != nil) || acceptance.inconclusive != test.wantInconclusive {
+				t.Fatalf("got accepting block %v, accepted %t, inconclusive %t; want block %v, inconclusive %t",
+					acceptance.acceptingBlock, acceptance.accepted, acceptance.inconclusive, wantAccepting, test.wantInconclusive)
+			}
+		})
+	}
+}

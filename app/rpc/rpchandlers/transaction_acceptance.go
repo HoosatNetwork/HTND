@@ -41,30 +41,37 @@ const maxChainBlocksSearchedFromTip = 2000
 // the transaction's real fate is for findTransactionAcceptance, which walks the chain upward.
 //
 // Returns nil when no acceptance is in that window, which is not a verdict - the caller falls back to
-// the full search.
+// the full search. unread tells that a part of the window could not be read, so that the acceptance may be
+// there: a full search that starts from another block carrying the transaction does not pass that part again.
 func findRecentlyAcceptedTransaction(context *rpccontext.Context,
 	transactionID *externalapi.DomainTransactionID,
-) *transactionAcceptance {
+) (acceptance *transactionAcceptance, unread bool) {
 	current, err := context.Domain.Consensus().GetVirtualSelectedParent()
 	if err != nil {
-		return nil
+		return nil, true
 	}
 
 	for i := 0; i < maxChainBlocksSearchedFromTip && current != nil; i++ {
-		acceptanceData, err := context.Domain.Consensus().GetBlockAcceptanceData(current)
-		if err == nil {
+		acceptanceData, acceptanceErr := context.Domain.Consensus().GetBlockAcceptanceData(current)
+		if acceptanceErr == nil {
 			if _, accepted := verdictForTransaction(acceptanceData, transactionID); accepted {
-				return &transactionAcceptance{acceptingBlock: current, accepted: true}
+				return &transactionAcceptance{acceptingBlock: current, accepted: true}, false
 			}
 		}
 
 		blockInfo, err := context.Domain.Consensus().GetBlockInfo(current)
-		if err != nil || blockInfo.SelectedParent == nil {
-			return nil
+		if err != nil {
+			return nil, true
 		}
+		if blockInfo.SelectedParent == nil {
+			// The genesis merged nothing, so it holds no acceptance to miss. A block this node does not have
+			// ends the walk before the window is searched.
+			return nil, unread || !blockInfo.Exists
+		}
+		unread = unread || acceptanceErr != nil
 		current = blockInfo.SelectedParent
 	}
-	return nil
+	return nil, unread
 }
 
 // transactionAcceptance is what a chain block decided about one transaction.
@@ -78,11 +85,12 @@ type transactionAcceptance struct {
 	// a pending one.
 	accepted bool
 
-	// inconclusive means the search ran out of room before reaching a verdict, rather than
-	// establishing that no chain block has merged the transaction. The two must not be reported the
-	// same way: "not merged yet" is a claim about the transaction, while this is a statement about how
-	// far the node looked. Reporting a truncated search as "pending" is how one node came back PENDING
-	// for a transaction another node reported CONFIRMED, with 15,000 confirmations on both.
+	// inconclusive means the search ran out of room, or could not read part of the chain, before
+	// reaching a verdict, rather than establishing that no chain block has merged the transaction. The
+	// two must not be reported the same way: "not merged yet" is a claim about the transaction, while
+	// this is a statement about how far the node looked. Reporting a truncated search as "pending" is
+	// how one node came back PENDING for a transaction another node reported CONFIRMED, with 15,000
+	// confirmations on both.
 	inconclusive bool
 }
 
@@ -122,12 +130,13 @@ func findTransactionAcceptance(context *rpccontext.Context, containingBlock *ext
 		}
 	}
 	if err != nil {
-		// The containing block is not reachable from the selected chain - it has not been merged, so
-		// there is no verdict yet rather than a failure.
-		return &transactionAcceptance{}, nil
+		// A block that no chain block has merged yet still has a chain path, so this is a failed read,
+		// or a block that is gone since the caller found it. Nothing was searched.
+		return &transactionAcceptance{inconclusive: true}, nil
 	}
 
 	var firstRejection *externalapi.DomainHash
+	unreadChainBlock := false
 	for i, chainBlock := range chainPath.Added {
 		if i >= maxChainBlocksSearchedForAcceptance {
 			// Out of room, not out of chain. Say so rather than implying the transaction is unmerged.
@@ -135,8 +144,9 @@ func findTransactionAcceptance(context *rpccontext.Context, containingBlock *ext
 		}
 		acceptanceData, err := context.Domain.Consensus().GetBlockAcceptanceData(chainBlock)
 		if err != nil {
-			// This chain block's acceptance data is not available (it may not be resolved yet). Keep
-			// looking rather than concluding anything from its absence.
+			// This chain block's acceptance data could not be read. Keep looking: an acceptance found
+			// elsewhere is still the answer, but without one this block may hold it.
+			unreadChainBlock = true
 			continue
 		}
 
@@ -162,8 +172,8 @@ func findTransactionAcceptance(context *rpccontext.Context, containingBlock *ext
 		}
 	}
 
-	if fromPruningPoint {
-		// The chain at and below the pruning point was not searched.
+	if fromPruningPoint || unreadChainBlock {
+		// The chain at and below the pruning point, or a chain block above, was not searched.
 		return &transactionAcceptance{inconclusive: true}, nil
 	}
 	if firstRejection != nil {
